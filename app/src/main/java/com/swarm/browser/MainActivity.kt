@@ -45,7 +45,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.webkit.ScriptHandler
 import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
 import java.text.SimpleDateFormat
@@ -62,7 +64,8 @@ class MainActivity : AppCompatActivity() {
         var desktopMode: Boolean = false,
         var forceDark: Boolean = false,
         var speed: Float = 1.0f,
-        var preview: Bitmap? = null
+        var preview: Bitmap? = null,
+        var adScriptHandler: ScriptHandler? = null
     )
 
     private lateinit var webViewHost: FrameLayout
@@ -172,10 +175,20 @@ class MainActivity : AppCompatActivity() {
 
         btnShields.setOnClickListener {
             AdblockEngine.enabled = !AdblockEngine.enabled
+            tabs.forEach { syncDocumentStartScript(it) }
             updateShieldsUi()
-            val msg = if (AdblockEngine.enabled) "Swarm Shields ON (${AdblockEngine.ruleCount()} rules)" else "Swarm Shields OFF"
+            val msg = if (AdblockEngine.enabled) {
+                "Swarm Shields ON (${AdblockEngine.ruleCount()} domains · ${AdblockEngine.cosmeticSiteCount()} sites)"
+            } else {
+                "Swarm Shields OFF"
+            }
             Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
             currentTab()?.webView?.reload()
+        }
+
+        btnShields.setOnLongClickListener {
+            showShieldsInspector()
+            true
         }
 
         btnTabs.setOnClickListener { openTabSwitcher() }
@@ -315,14 +328,15 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 if (AdblockEngine.enabled && url != null && url.startsWith("http")) {
-                    view?.evaluateJavascript(AdblockEngine.COSMETIC_AND_YT_SCRIPT, null)
+                    AdblockEngine.buildSiteCosmeticJs(url)?.let { view?.evaluateJavascript(it, null) }
                 }
             }
 
             override fun onPageCommitVisible(view: WebView?, url: String?) {
                 super.onPageCommitVisible(view, url)
                 if (AdblockEngine.enabled && url != null && url.startsWith("http")) {
-                    view?.evaluateJavascript(AdblockEngine.COSMETIC_AND_YT_SCRIPT, null)
+                    view?.evaluateJavascript(AdblockEngine.DOCUMENT_START_SCRIPT, null)
+                    AdblockEngine.buildSiteCosmeticJs(url)?.let { view?.evaluateJavascript(it, null) }
                 }
             }
 
@@ -333,7 +347,8 @@ class MainActivity : AppCompatActivity() {
                     HistoryStore.record(this@MainActivity, tab.title, url)
                 }
                 if (AdblockEngine.enabled && tab.url.startsWith("http")) {
-                    view?.evaluateJavascript(AdblockEngine.COSMETIC_AND_YT_SCRIPT, null)
+                    view?.evaluateJavascript(AdblockEngine.DOCUMENT_START_SCRIPT, null)
+                    AdblockEngine.buildSiteCosmeticJs(tab.url)?.let { view?.evaluateJavascript(it, null) }
                 }
                 if (tab.forceDark && tab.url.startsWith("http")) {
                     applyForceDark(tab, true)
@@ -356,7 +371,7 @@ class MainActivity : AppCompatActivity() {
             ): Boolean {
                 if (AdblockEngine.enabled) {
                     if (!isUserGesture) {
-                        AdblockEngine.incrementBlocked()
+                        AdblockEngine.recordBlocked("popup/redirect blocked")
                         updateShieldsUi()
                         return false
                     }
@@ -367,7 +382,7 @@ class MainActivity : AppCompatActivity() {
                         type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE)
                     if (!isRealLink || extra.isNullOrBlank() || !extra.startsWith("http")) {
                         // Kill video-tap popunders and invisible overlay hijacks
-                        AdblockEngine.incrementBlocked()
+                        AdblockEngine.recordBlocked("popup/redirect blocked")
                         updateShieldsUi()
                         return false
                     }
@@ -472,6 +487,7 @@ class MainActivity : AppCompatActivity() {
         val id = nextTabId++
         val wv = createConfiguredWebView(id)
         val tab = BrowserTab(id = id, webView = wv, url = url)
+        syncDocumentStartScript(tab)
         tabs.add(tab)
         if (url == SwarmHome.HOME_URL) {
             loadHome(tab)
@@ -834,6 +850,49 @@ class MainActivity : AppCompatActivity() {
     private fun applyVideoSpeed(tab: BrowserTab, rate: Float) {
         val js = "(() => { document.querySelectorAll('video,audio').forEach(m => { try { m.playbackRate = $rate; } catch(_){} }); })();"
         tab.webView.evaluateJavascript(js, null)
+    }
+
+    private fun syncDocumentStartScript(tab: BrowserTab) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        try {
+            tab.adScriptHandler?.remove()
+            tab.adScriptHandler = null
+            if (AdblockEngine.enabled) {
+                tab.adScriptHandler = WebViewCompat.addDocumentStartJavaScript(
+                    tab.webView,
+                    AdblockEngine.DOCUMENT_START_SCRIPT,
+                    setOf("*")
+                )
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun showShieldsInspector() {
+        val recent = AdblockEngine.recentBlockedUrls()
+        val msg = buildString {
+            append("Status: ${if (AdblockEngine.enabled) "ON" else "OFF"}
+")
+            append("Network domains loaded: ${AdblockEngine.ruleCount()}
+")
+            append("Site-specific cosmetic rules: ${AdblockEngine.cosmeticSiteCount()} sites
+")
+            append("Blocked this session: ${AdblockEngine.count()}
+
+")
+            if (recent.isEmpty()) {
+                append("No blocked requests yet.")
+            } else {
+                append("Recent blocked:
+")
+                recent.take(12).forEach { append("• $it
+") }
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("🛡 Swarm Shields Inspector")
+            .setMessage(msg.trim())
+            .setPositiveButton("OK", null)
+            .show()
     }
 
     private fun hideKeyboard() {

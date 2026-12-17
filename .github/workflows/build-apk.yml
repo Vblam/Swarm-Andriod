@@ -26,47 +26,94 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build bundled community adblock list (120k+ domains)
+      - name: Build bundled EasyList + AdGuard Mobile + uBlock + HaGeZi filters
         run: |
           mkdir -p app/src/main/assets
           python3 - << 'PYEOF'
           import urllib.request, re
+          from collections import defaultdict
 
-          sources = [
+          host_sources = [
               "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/pro.mini.txt",
               "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/light.txt",
+              "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt",
               "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=plain&showintro=0&mimetype=plaintext",
               "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
               "https://adaway.org/hosts.txt",
           ]
+
+          abp_sources = [
+              "https://easylist.to/easylist/easylist.txt",
+              "https://easylist.to/easylist/easyprivacy.txt",
+              "https://filters.adtidy.org/extension/ublock/filters/11.txt",
+              "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt",
+          ]
+
           domains = set()
+          cosmetic = defaultdict(list)
           host_re = re.compile(r'^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$')
-          for url in sources:
+          abp_domain_re = re.compile(r'^\|\|([a-z0-9][a-z0-9.-]*\.[a-z]{2,})\^(?:\$(?:third-party|all|document|popup|script|image|subdocument|xmlhttprequest|,)+)?$')
+
+          def fetch_lines(url):
+              req = urllib.request.Request(url, headers={"User-Agent": "Swarm-Android-Builder/1.0"})
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  return r.read().decode("utf-8", errors="ignore").splitlines()
+
+          for url in host_sources:
               try:
-                  req = urllib.request.Request(url, headers={"User-Agent": "Swarm-Android-Builder/1.0"})
-                  with urllib.request.urlopen(req, timeout=25) as r:
-                      for raw in r.read().decode("utf-8", errors="ignore").splitlines():
-                          line = raw.strip().lower()
-                          if not line or line.startswith("#") or line.startswith("!"):
-                              continue
+                  for raw in fetch_lines(url):
+                      line = raw.strip().lower()
+                      if not line or line.startswith("#") or line.startswith("!"):
+                          continue
+                      if line.startswith("||") and line.endswith("^"):
+                          d = line[2:-1]
+                      else:
                           parts = line.split()
-                          if len(parts) >= 2 and parts[0] in ("0.0.0.0", "127.0.0.1"):
-                              d = parts[1]
-                          else:
-                              d = parts[0]
-                          d = d.split("#")[0].strip().lstrip(".")
-                          if d and d not in ("localhost", "localhost.localdomain", "broadcasthost", "local") and host_re.match(d):
-                              domains.add(d)
-                  print(f"Fetched {url} -> total unique: {len(domains)}")
+                          d = parts[1] if len(parts) >= 2 and parts[0] in ("0.0.0.0", "127.0.0.1") else parts[0]
+                      d = d.split("#")[0].strip().lstrip(".")
+                      if d and d not in ("localhost", "localhost.localdomain", "broadcasthost", "local") and host_re.match(d):
+                          domains.add(d)
+                  print(f"Host list {url} -> {len(domains)} domains")
               except Exception as e:
-                  print(f"Warning: skipped {url}: {e}")
+                  print(f"Warning skipped {url}: {e}")
+
+          bad_pseudo = (":has-text(", ":xpath(", ":style(", ":upward(", ":matches-css(", ":matches-attr(", ":remove(", ":min-text-length(", ":watch-attr(", ":-abp-", "##+js(", "#@#", "#?#")
+          for url in abp_sources:
+              try:
+                  for raw in fetch_lines(url):
+                      line = raw.strip()
+                      if not line or line.startswith("!") or line.startswith("[") or line.startswith("@@"):
+                          continue
+                      low = line.lower()
+                      m = abp_domain_re.match(low)
+                      if m:
+                          domains.add(m.group(1))
+                          continue
+                      if "##" in line and not any(b in line for b in bad_pseudo):
+                          dom_part, sel = line.split("##", 1)
+                          sel = sel.strip()
+                          if not dom_part or not sel or len(sel) > 220 or "{" in sel or "}" in sel:
+                              continue
+                          for d in dom_part.lower().split(","):
+                              d = d.strip()
+                              if d and not d.startswith("~") and host_re.match(d):
+                                  if len(cosmetic[d]) < 35 and sel not in cosmetic[d]:
+                                      cosmetic[d].append(sel)
+                  print(f"ABP list {url} -> {len(domains)} domains, {len(cosmetic)} cosmetic sites")
+              except Exception as e:
+                  print(f"Warning skipped {url}: {e}")
 
           if domains:
-              out = "app/src/main/assets/adblock_hosts.txt"
-              with open(out, "w", encoding="utf-8") as f:
+              with open("app/src/main/assets/adblock_hosts.txt", "w", encoding="utf-8") as f:
                   for d in sorted(domains):
                       f.write(d + "\n")
-              print(f"Wrote {len(domains)} domains to {out}")
+              print(f"Wrote {len(domains)} domains")
+
+          if cosmetic:
+              with open("app/src/main/assets/adblock_cosmetic.txt", "w", encoding="utf-8") as f:
+                  for d in sorted(cosmetic.keys()):
+                      f.write(f"{d}\t{', '.join(cosmetic[d])}\n")
+              print(f"Wrote {len(cosmetic)} site-specific cosmetic rules")
           PYEOF
 
       - name: Build Swarm Android APK
@@ -75,19 +122,19 @@ jobs:
       - name: Stage APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/Swarm-Android-v0.2.1.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/Swarm-Android-v0.2.2.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Swarm-Android-v0.2.1
-          path: dist/Swarm-Android-v0.2.1.apk
+          name: Swarm-Android-v0.2.2
+          path: dist/Swarm-Android-v0.2.2.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.2.1
-          name: Swarm Android v0.2.1 (Juicer Edition — Real Adblock)
-          files: dist/Swarm-Android-v0.2.1.apk
+          tag_name: v0.2.2
+          name: Swarm Android v0.2.2 (Juicer Edition — EasyList + Document-Start Adblock)
+          files: dist/Swarm-Android-v0.2.2.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

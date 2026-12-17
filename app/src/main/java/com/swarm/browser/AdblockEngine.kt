@@ -2,11 +2,13 @@ package com.swarm.browser
 
 import android.content.Context
 import android.net.Uri
+import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -20,12 +22,25 @@ object AdblockEngine {
     @Volatile
     private var dynamicHosts: Set<String> = emptySet()
 
+    @Volatile
+    private var cosmeticByDomain: Map<String, String> = emptyMap()
+
+    private val recentBlocked = Collections.synchronizedList(ArrayList<String>(24))
+
     fun count(): Long = blockedCount.get()
-
     fun ruleCount(): Int = coreAdHosts.size + dynamicHosts.size
+    fun cosmeticSiteCount(): Int = cosmeticByDomain.size
 
-    fun incrementBlocked() {
+    fun recentBlockedUrls(): List<String> = synchronized(recentBlocked) {
+        recentBlocked.toList().reversed()
+    }
+
+    fun recordBlocked(reason: String) {
         blockedCount.incrementAndGet()
+        synchronized(recentBlocked) {
+            if (recentBlocked.size >= 20) recentBlocked.removeAt(0)
+            recentBlocked.add(reason.take(120))
+        }
     }
 
     // Never block core auth, captchas, or main video CDNs
@@ -46,7 +61,6 @@ object AdblockEngine {
         "kick.com"
     )
 
-    // Built-in instant blocklist covering Google/YouTube, programmatic, mobile, streaming, anime & adult ad/popunder networks
     private val coreAdHosts = hashSetOf(
         // Google / YouTube Ads & Trackers
         "doubleclick.net", "googleadservices.com", "googlesyndication.com",
@@ -84,8 +98,8 @@ object AdblockEngine {
         "exoclick.com", "exosrv.com", "realsrv.com", "magsrv.com", "pemsrv.com",
         "syndication.realsrv.com", "syndication.exoclick.com", "syndication.exosrv.com",
         "juicyads.com", "jads.co", "trafficjunky.net", "trafficjunky.com",
-        "trafficstars.com", "tsyndicate.com", "trafficfactory.biz",
-        "ero-advertising.com", "adxpansion.com", "plugrush.com", "adtng.com",
+        "trafficstars.com", "tsyndicate.com", "tsyndicate.net", "trafficfactory.biz",
+        "ero-advertising.com", "adxpansion.com", "adxpansion.net", "plugrush.com", "adtng.com",
         "doublepimp.com", "crakrevenue.com", "stripst.com", "mnaspm.com", "rmhfrtnd.com",
         "xlirdr.com", "bidgear.com", "adspyglass.com", "asacdn.com", "irtyc.com",
         "bbrdbr.com", "twinrdsrv.com", "twinrdengine.com", "trwl1.com", "trackwilltrk.com",
@@ -96,8 +110,8 @@ object AdblockEngine {
         "bitmedia.io", "admaven.com", "pushame.com", "notix.io", "izooto.com",
         "subscribers.com", "gravitec.net", "zeroredirect1.com", "zeroredirect2.com",
         "bongacams.org", "bngpt.com", "bngprm.com", "chaturbate.eu", "doppiocdn.net",
-        "tsyndicate.net", "adnium.com", "adxpansion.net", "traffichunt.com", "trafficforce.com",
-        "adxxx.com", "adxxx.org", "ero-ads.com", "prpops.com", "popunder.net",
+        "adnium.com", "traffichunt.com", "trafficforce.com", "adxxx.com", "adxxx.org",
+        "ero-ads.com", "prpops.com", "popunder.net",
         // Social / Telemetry / Analytics Trackers
         "hotjar.com", "static.hotjar.com", "clarity.ms", "branch.io", "adjust.com",
         "appsflyer.com", "mixpanel.com", "segment.io", "api.segment.io", "amplitude.com",
@@ -148,7 +162,9 @@ object AdblockEngine {
         "/banners/ad",
         "/ads/banner",
         "/ads/pop",
-        "/ads/vast"
+        "/ads/vast",
+        "/ads-iframe",
+        "/ad_iframe"
     )
 
     private val adSubdomainPrefixes = arrayOf(
@@ -162,8 +178,8 @@ object AdblockEngine {
         if (!initialized.compareAndSet(false, true)) return
         val appCtx = context.applicationContext
         Thread {
-            val loaded = HashSet<String>(131072)
-            // 1. Load massive bundled community blocklist from APK assets
+            // 1. Load bundled 150k+ community network blocklist
+            val loaded = HashSet<String>(160000)
             try {
                 appCtx.assets.open("adblock_hosts.txt").use { stream ->
                     BufferedReader(InputStreamReader(stream)).useLines { lines ->
@@ -177,7 +193,31 @@ object AdblockEngine {
                 }
             } catch (_: Exception) {}
 
-            // 2. Merge cached live-updated list if present
+            // 2. Load bundled EasyList + AdGuard Mobile + uBlock site-specific cosmetic CSS rules
+            val cosmetics = HashMap<String, String>(16384)
+            try {
+                appCtx.assets.open("adblock_cosmetic.txt").use { stream ->
+                    BufferedReader(InputStreamReader(stream)).useLines { lines ->
+                        lines.forEach { raw ->
+                            if (raw.isNotEmpty() && !raw.startsWith("#")) {
+                                val tabIdx = raw.indexOf('\t')
+                                if (tabIdx > 0 && tabIdx + 1 < raw.length) {
+                                    val dom = raw.substring(0, tabIdx).trim().lowercase()
+                                    val sel = raw.substring(tabIdx + 1).trim()
+                                    if (dom.isNotEmpty() && sel.isNotEmpty()) {
+                                        cosmetics[dom] = sel
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+            if (cosmetics.isNotEmpty()) {
+                cosmeticByDomain = cosmetics
+            }
+
+            // 3. Merge cached live-updated list if present
             val liveFile = File(appCtx.filesDir, "adblock_hosts_live.txt")
             if (liveFile.exists()) {
                 try {
@@ -196,7 +236,7 @@ object AdblockEngine {
                 dynamicHosts = loaded
             }
 
-            // 3. Refresh live community lists once every 3 days in background
+            // 4. Refresh live community lists once every 3 days in background
             val threeDaysMs = 3L * 24L * 60L * 60L * 1000L
             if (!liveFile.exists() || (System.currentTimeMillis() - liveFile.lastModified() > threeDaysMs)) {
                 refreshLiveLists(liveFile)
@@ -209,7 +249,7 @@ object AdblockEngine {
             "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/light.txt",
             "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=plain&showintro=0&mimetype=plaintext"
         )
-        val fresh = HashSet<String>(131072)
+        val fresh = HashSet<String>(160000)
         fresh.addAll(dynamicHosts)
         var fetchedAny = false
         for (src in sources) {
@@ -268,14 +308,14 @@ object AdblockEngine {
         }
 
         if (matchesHostSet(host)) {
-            blockedCount.incrementAndGet()
+            recordBlocked(host)
             return true
         }
 
         if (!isMainFrame) {
             for (prefix in adSubdomainPrefixes) {
                 if (host.startsWith(prefix)) {
-                    blockedCount.incrementAndGet()
+                    recordBlocked(host)
                     return true
                 }
             }
@@ -283,11 +323,48 @@ object AdblockEngine {
 
         for (sub in urlSubstrings) {
             if (lower.contains(sub)) {
-                blockedCount.incrementAndGet()
+                recordBlocked("$host ($sub)")
                 return true
             }
         }
         return false
+    }
+
+    fun buildSiteCosmeticJs(url: String?): String? {
+        if (!enabled || url.isNullOrBlank() || !url.startsWith("http")) return null
+        val host = try {
+            Uri.parse(url.lowercase()).host ?: return null
+        } catch (_: Exception) {
+            return null
+        }
+
+        val selectors = ArrayList<String>(4)
+        val map = cosmeticByDomain
+        map[host]?.let { selectors.add(it) }
+        var idx = host.indexOf('.')
+        while (idx != -1 && idx + 1 < host.length) {
+            val parent = host.substring(idx + 1)
+            map[parent]?.let { selectors.add(it) }
+            idx = host.indexOf('.', idx + 1)
+        }
+        if (selectors.isEmpty()) return null
+
+        val combinedCss = selectors.joinToString(", ") +
+            " { display: none !important; visibility: hidden !important; height: 0 !important; max-height: 0 !important; pointer-events: none !important; }"
+        val quotedCss = JSONObject.quote(combinedCss)
+        return """
+            (function() {
+              const root = document.head || document.documentElement;
+              if (!root) return;
+              let s = document.getElementById('__swarmSiteCss');
+              if (!s) {
+                s = document.createElement('style');
+                s.id = '__swarmSiteCss';
+                root.appendChild(s);
+              }
+              s.textContent = $quotedCss;
+            })();
+        """.trimIndent()
     }
 
     private fun isAllowlisted(host: String): Boolean {
@@ -313,9 +390,76 @@ object AdblockEngine {
         return false
     }
 
-    // Universal cosmetic ad-hider + invisible click-overlay killer + popup blocker + YouTube ad-skipper
-    const val COSMETIC_AND_YT_SCRIPT = """
+    // Injected at document_start (BEFORE any website JS runs!) via WebViewCompat.addDocumentStartJavaScript
+    const val DOCUMENT_START_SCRIPT = """
         (function() {
+          if (window.__swarmDocStartInstalled) return;
+          window.__swarmDocStartInstalled = true;
+
+          // 1. Block scripted popunders / cross-domain window.open BEFORE site ad scripts grab a reference
+          const origOpen = window.open;
+          try {
+            Object.defineProperty(window, 'open', {
+              configurable: true,
+              writable: true,
+              value: function(u) {
+                try {
+                  if (!u || typeof u !== 'string') return null;
+                  const targetHost = new URL(u, location.href).hostname.toLowerCase();
+                  const curHost = location.hostname.toLowerCase();
+                  if (targetHost !== curHost && !targetHost.endsWith('.' + curHost)) {
+                    return null;
+                  }
+                } catch (_) {
+                  return null;
+                }
+                return origOpen ? origOpen.apply(this, arguments) : null;
+              }
+            });
+          } catch (_) {}
+
+          // 2. Block dynamic off-domain <a target="_blank">.click() popunders
+          try {
+            const origAClick = HTMLAnchorElement.prototype.click;
+            HTMLAnchorElement.prototype.click = function() {
+              try {
+                if (this.target === '_blank' && this.href) {
+                  const targetHost = new URL(this.href, location.href).hostname.toLowerCase();
+                  const curHost = location.hostname.toLowerCase();
+                  if (targetHost !== curHost && !targetHost.endsWith('.' + curHost)) {
+                    return;
+                  }
+                }
+              } catch (_) {}
+              return origAClick.apply(this, arguments);
+            };
+          } catch (_) {}
+
+          // 3. YouTube Mobile: strip adPlacements/playerAds/adSlots from JSON BEFORE YouTube player reads them
+          if (location.hostname.includes('youtube.com')) {
+            const stripYtAds = (obj) => {
+              if (!obj || typeof obj !== 'object') return obj;
+              try {
+                if ('adPlacements' in obj) obj.adPlacements = [];
+                if ('playerAds' in obj) obj.playerAds = [];
+                if ('adSlots' in obj) obj.adSlots = [];
+              } catch (_) {}
+              return obj;
+            };
+            const origParse = JSON.parse;
+            JSON.parse = function() {
+              const res = origParse.apply(this, arguments);
+              return stripYtAds(res);
+            };
+            if (window.Response && Response.prototype && Response.prototype.json) {
+              const origJson = Response.prototype.json;
+              Response.prototype.json = function() {
+                return origJson.apply(this, arguments).then(stripYtAds);
+              };
+            }
+          }
+
+          // 4. Universal + Adult/Streaming + YouTube Cosmetic Ad-Hider
           const css = `
             ytm-promoted-sparkles-web-renderer,
             ytm-promoted-video-renderer,
@@ -341,6 +485,11 @@ object AdblockEngine {
             [class*="ad_spot"],
             [class*="ad-slot"],
             [class*="adSlot"],
+            [class*="ad-footer"],
+            [class*="ad-header"],
+            [class*="underplayer-ad"],
+            [class*="video-ad"],
+            [class*="mobile-ad"],
             [class*="adsbox"],
             [class*="sponsored-ad"],
             [class*="exo-native"],
@@ -397,23 +546,21 @@ object AdblockEngine {
 
           const injectStyle = () => {
             const root = document.head || document.documentElement;
-            if (!root) return false;
+            if (!root) return;
             if (!document.getElementById('__swarmAdCss')) {
               const s = document.createElement('style');
               s.id = '__swarmAdCss';
               s.textContent = css;
               root.appendChild(s);
             }
-            return true;
           };
 
-          // Neutralize invisible full-screen click-hijack overlays (common on streaming & adult sites)
           const killOverlays = () => {
             try {
               const vw = window.innerWidth || 360;
               const vh = window.innerHeight || 640;
               document.querySelectorAll('a, div, iframe').forEach(el => {
-                if (el.id === '__swarmAdCss') return;
+                if (el.id === '__swarmAdCss' || el.id === '__swarmSiteCss') return;
                 const st = window.getComputedStyle(el);
                 if (!st) return;
                 const pos = st.position;
@@ -437,73 +584,42 @@ object AdblockEngine {
 
           const cleanDom = () => {
             injectStyle();
-            document.querySelectorAll(
-              'ins.adsbygoogle, ytm-ad-slot-renderer, ad-slot-renderer, ytm-promoted-sparkles-web-renderer, ytm-promoted-video-renderer'
-            ).forEach(el => {
-              try { el.remove(); } catch (_) {}
-            });
-            killOverlays();
+            if (document.body) {
+              document.querySelectorAll(
+                'ins.adsbygoogle, ytm-ad-slot-renderer, ad-slot-renderer, ytm-promoted-sparkles-web-renderer, ytm-promoted-video-renderer'
+              ).forEach(el => {
+                try { el.remove(); } catch (_) {}
+              });
+              killOverlays();
+            }
           };
 
-          cleanDom();
-
-          if (!window.__swarmMobileHooksInstalled) {
-            window.__swarmMobileHooksInstalled = true;
-
-            // Block scripted popunders / ad window.open calls
-            const origOpen = window.open;
-            window.open = function(u) {
-              try {
-                if (!u || typeof u !== 'string') return null;
-                const targetHost = new URL(u, location.href).hostname.toLowerCase();
-                const curHost = location.hostname.toLowerCase();
-                if (targetHost !== curHost && !targetHost.endsWith('.' + curHost)) {
-                  return null;
-                }
-              } catch (_) {
-                return null;
-              }
-              return origOpen ? origOpen.apply(this, arguments) : null;
-            };
-
-            // Block dynamic off-domain <a target="_blank">.click() popunder scripts
-            const origAClick = HTMLAnchorElement.prototype.click;
-            HTMLAnchorElement.prototype.click = function() {
-              try {
-                if (this.target === '_blank' && this.href) {
-                  const targetHost = new URL(this.href, location.href).hostname.toLowerCase();
-                  const curHost = location.hostname.toLowerCase();
-                  if (targetHost !== curHost && !targetHost.endsWith('.' + curHost)) {
-                    return;
-                  }
-                }
-              } catch (_) {}
-              return origAClick.apply(this, arguments);
-            };
-
+          document.addEventListener('DOMContentLoaded', () => {
+            cleanDom();
             if (document.documentElement) {
               const mo = new MutationObserver(cleanDom);
               try { mo.observe(document.documentElement, { childList: true, subtree: true }); } catch (_) {}
             }
-            setInterval(cleanDom, 1500);
+          });
 
-            if (location.hostname.includes('youtube.com')) {
-              setInterval(() => {
-                const skip = document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, button[class*="skip"]');
-                if (skip) { try { skip.click(); } catch (_) {} }
-                const adPlayer = document.querySelector('.ad-showing video, .ad-interrupting video');
-                if (adPlayer) {
-                  try {
-                    adPlayer.muted = true;
-                    if (isFinite(adPlayer.duration) && adPlayer.duration > 0) {
-                      adPlayer.currentTime = adPlayer.duration;
-                    } else {
-                      adPlayer.playbackRate = 16;
-                    }
-                  } catch (_) {}
-                }
-              }, 250);
-            }
+          setInterval(cleanDom, 1200);
+
+          if (location.hostname.includes('youtube.com')) {
+            setInterval(() => {
+              const skip = document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, button[class*="skip"]');
+              if (skip) { try { skip.click(); } catch (_) {} }
+              const adPlayer = document.querySelector('.ad-showing video, .ad-interrupting video');
+              if (adPlayer) {
+                try {
+                  adPlayer.muted = true;
+                  if (isFinite(adPlayer.duration) && adPlayer.duration > 0) {
+                    adPlayer.currentTime = adPlayer.duration;
+                  } else {
+                    adPlayer.playbackRate = 16;
+                  }
+                } catch (_) {}
+              }
+            }, 250);
           }
         })();
     """

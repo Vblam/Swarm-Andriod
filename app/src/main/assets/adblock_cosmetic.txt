@@ -1,0 +1,6 @@
+# Fallback site cosmetic rules; GitHub Actions automatically extracts 10,000+ site-specific CSS rules from EasyList, AdGuard Mobile & uBlock Filters at build time.
+youtube.com	ytm-ad-slot-renderer, ytm-promoted-sparkles-web-renderer, ytm-promoted-video-renderer, ytd-ad-slot-renderer
+pornhub.com	.ad-link, .adContainer, #pb_template, .underplayerAd, .sniperModeEngaged
+xvideos.com	#ad-footer, #ad-header, .video-ad, .ad-footer, .thumb-ad
+xnxx.com	#ad-footer, #ad-header, .video-ad, .ad-footer
+xhamster.com	.xh-ad, .ad-container, .under-player-ad
