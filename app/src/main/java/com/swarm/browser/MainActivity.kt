@@ -870,22 +870,16 @@ class MainActivity : AppCompatActivity() {
     private fun showShieldsInspector() {
         val recent = AdblockEngine.recentBlockedUrls()
         val msg = buildString {
-            append("Status: ${if (AdblockEngine.enabled) "ON" else "OFF"}
-")
-            append("Network domains loaded: ${AdblockEngine.ruleCount()}
-")
-            append("Site-specific cosmetic rules: ${AdblockEngine.cosmeticSiteCount()} sites
-")
-            append("Blocked this session: ${AdblockEngine.count()}
-
-")
+            appendLine("Status: ${if (AdblockEngine.enabled) "ON" else "OFF"}")
+            appendLine("Network domains loaded: ${AdblockEngine.ruleCount()}")
+            appendLine("Site-specific cosmetic rules: ${AdblockEngine.cosmeticSiteCount()} sites")
+            appendLine("Blocked this session: ${AdblockEngine.count()}")
+            appendLine()
             if (recent.isEmpty()) {
-                append("No blocked requests yet.")
+                appendLine("No blocked requests yet.")
             } else {
-                append("Recent blocked:
-")
-                recent.take(12).forEach { append("• $it
-") }
+                appendLine("Recent blocked:")
+                recent.take(12).forEach { appendLine("• $it") }
             }
         }
         AlertDialog.Builder(this)
