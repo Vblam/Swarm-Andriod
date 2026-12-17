@@ -3,6 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val updateRepo: String = (project.findProperty("SWARM_UPDATE_REPO") as? String)
+    ?.takeIf { it.isNotBlank() }
+    ?: "Vblam/Swarm-Android"
+
 android {
     namespace = "com.swarm.browser"
     compileSdk = 34
@@ -11,17 +15,33 @@ android {
         applicationId = "com.swarm.browser"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+
+        buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    signingConfigs {
+        create("swarm") {
+            storeFile = file("swarm.keystore")
+            storePassword = "swarmjuicer"
+            keyAlias = "swarm"
+            keyPassword = "swarmjuicer"
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("swarm")
         }
         debug {
             isDebuggable = true
+            signingConfig = signingConfigs.getByName("swarm")
         }
     }
 

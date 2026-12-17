@@ -27,24 +27,24 @@ jobs:
           gradle-version: '8.7'
 
       - name: Build Swarm Android APK
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug --no-daemon -PSWARM_UPDATE_REPO=${{ github.repository }}
 
       - name: Stage APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/Swarm-Android-v0.1.0.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/Swarm-Android-v0.2.0.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Swarm-Android-v0.1.0
-          path: dist/Swarm-Android-v0.1.0.apk
+          name: Swarm-Android-v0.2.0
+          path: dist/Swarm-Android-v0.2.0.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.1.0
-          name: Swarm Android v0.1.0 (Juicer Edition)
-          files: dist/Swarm-Android-v0.1.0.apk
+          tag_name: v0.2.0
+          name: Swarm Android v0.2.0 (Juicer Edition)
+          files: dist/Swarm-Android-v0.2.0.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
