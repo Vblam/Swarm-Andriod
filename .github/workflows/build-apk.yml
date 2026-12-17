@@ -26,25 +26,68 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Build bundled community adblock list (120k+ domains)
+        run: |
+          mkdir -p app/src/main/assets
+          python3 - << 'PYEOF'
+          import urllib.request, re
+
+          sources = [
+              "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/pro.mini.txt",
+              "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/light.txt",
+              "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=plain&showintro=0&mimetype=plaintext",
+              "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
+              "https://adaway.org/hosts.txt",
+          ]
+          domains = set()
+          host_re = re.compile(r'^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$')
+          for url in sources:
+              try:
+                  req = urllib.request.Request(url, headers={"User-Agent": "Swarm-Android-Builder/1.0"})
+                  with urllib.request.urlopen(req, timeout=25) as r:
+                      for raw in r.read().decode("utf-8", errors="ignore").splitlines():
+                          line = raw.strip().lower()
+                          if not line or line.startswith("#") or line.startswith("!"):
+                              continue
+                          parts = line.split()
+                          if len(parts) >= 2 and parts[0] in ("0.0.0.0", "127.0.0.1"):
+                              d = parts[1]
+                          else:
+                              d = parts[0]
+                          d = d.split("#")[0].strip().lstrip(".")
+                          if d and d not in ("localhost", "localhost.localdomain", "broadcasthost", "local") and host_re.match(d):
+                              domains.add(d)
+                  print(f"Fetched {url} -> total unique: {len(domains)}")
+              except Exception as e:
+                  print(f"Warning: skipped {url}: {e}")
+
+          if domains:
+              out = "app/src/main/assets/adblock_hosts.txt"
+              with open(out, "w", encoding="utf-8") as f:
+                  for d in sorted(domains):
+                      f.write(d + "\n")
+              print(f"Wrote {len(domains)} domains to {out}")
+          PYEOF
+
       - name: Build Swarm Android APK
         run: gradle assembleDebug --no-daemon -PSWARM_UPDATE_REPO=${{ github.repository }}
 
       - name: Stage APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/Swarm-Android-v0.2.0.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/Swarm-Android-v0.2.1.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Swarm-Android-v0.2.0
-          path: dist/Swarm-Android-v0.2.0.apk
+          name: Swarm-Android-v0.2.1
+          path: dist/Swarm-Android-v0.2.1.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.2.0
-          name: Swarm Android v0.2.0 (Juicer Edition)
-          files: dist/Swarm-Android-v0.2.0.apk
+          tag_name: v0.2.1
+          name: Swarm Android v0.2.1 (Juicer Edition — Real Adblock)
+          files: dist/Swarm-Android-v0.2.1.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

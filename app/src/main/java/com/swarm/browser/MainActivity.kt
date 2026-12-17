@@ -20,7 +20,10 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.os.Message
 import android.webkit.CookieManager
+import android.webkit.ServiceWorkerClient
+import android.webkit.ServiceWorkerController
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -101,6 +104,20 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        AdblockEngine.init(this)
+        try {
+            ServiceWorkerController.getInstance().setServiceWorkerClient(object : ServiceWorkerClient() {
+                override fun shouldInterceptRequest(request: WebResourceRequest?): WebResourceResponse? {
+                    val u = request?.url?.toString() ?: return null
+                    if (AdblockEngine.shouldBlock(u, isMainFrame = false)) {
+                        runOnUiThread { updateShieldsUi() }
+                        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                    }
+                    return null
+                }
+            })
+        } catch (_: Exception) {}
+
         webViewHost = findViewById(R.id.webViewHost)
         fullscreenHost = findViewById(R.id.fullscreenHost)
         browserShell = findViewById(R.id.browserShell)
@@ -156,7 +173,7 @@ class MainActivity : AppCompatActivity() {
         btnShields.setOnClickListener {
             AdblockEngine.enabled = !AdblockEngine.enabled
             updateShieldsUi()
-            val msg = if (AdblockEngine.enabled) "Swarm Shields ON" else "Swarm Shields OFF"
+            val msg = if (AdblockEngine.enabled) "Swarm Shields ON (${AdblockEngine.ruleCount()} rules)" else "Swarm Shields OFF"
             Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
             currentTab()?.webView?.reload()
         }
@@ -259,6 +276,7 @@ class MainActivity : AppCompatActivity() {
         s.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         s.cacheMode = WebSettings.LOAD_DEFAULT
         s.javaScriptCanOpenWindowsAutomatically = false
+        s.setSupportMultipleWindows(true)
 
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
@@ -269,7 +287,7 @@ class MainActivity : AppCompatActivity() {
                 request: WebResourceRequest?
             ): WebResourceResponse? {
                 val u = request?.url?.toString() ?: return null
-                if (AdblockEngine.shouldBlock(u)) {
+                if (AdblockEngine.shouldBlock(u, isMainFrame = request.isForMainFrame)) {
                     runOnUiThread { updateShieldsUi() }
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
@@ -279,7 +297,7 @@ class MainActivity : AppCompatActivity() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return false
                 val uStr = uri.toString()
-                if (AdblockEngine.shouldBlock(uStr)) {
+                if (AdblockEngine.shouldBlock(uStr, isMainFrame = true)) {
                     runOnUiThread { updateShieldsUi() }
                     return true
                 }
@@ -296,6 +314,13 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                if (AdblockEngine.enabled && url != null && url.startsWith("http")) {
+                    view?.evaluateJavascript(AdblockEngine.COSMETIC_AND_YT_SCRIPT, null)
+                }
+            }
+
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                super.onPageCommitVisible(view, url)
                 if (AdblockEngine.enabled && url != null && url.startsWith("http")) {
                     view?.evaluateJavascript(AdblockEngine.COSMETIC_AND_YT_SCRIPT, null)
                 }
@@ -323,6 +348,43 @@ class MainActivity : AppCompatActivity() {
         }
 
         wv.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                if (AdblockEngine.enabled) {
+                    if (!isUserGesture) {
+                        AdblockEngine.incrementBlocked()
+                        updateShieldsUi()
+                        return false
+                    }
+                    val hit = view?.hitTestResult
+                    val type = hit?.type ?: WebView.HitTestResult.UNKNOWN_TYPE
+                    val extra = hit?.extra
+                    val isRealLink = (type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                        type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE)
+                    if (!isRealLink || extra.isNullOrBlank() || !extra.startsWith("http")) {
+                        // Kill video-tap popunders and invisible overlay hijacks
+                        AdblockEngine.incrementBlocked()
+                        updateShieldsUi()
+                        return false
+                    }
+                    if (AdblockEngine.shouldBlock(extra, isMainFrame = true)) {
+                        updateShieldsUi()
+                        return false
+                    }
+                    openNewTab(extra, activate = true)
+                    return false
+                }
+                val hitUrl = view?.hitTestResult?.extra
+                if (!hitUrl.isNullOrBlank() && hitUrl.startsWith("http")) {
+                    openNewTab(hitUrl, activate = true)
+                }
+                return false
+            }
+
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 if (tabId == currentTab()?.id) {
                     progressBar.progress = newProgress
