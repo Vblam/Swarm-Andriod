@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/rootContainer"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/swarm_bg">
+
+    <LinearLayout
+        android:id="@+id/browserShell"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <!-- Live WebView host -->
+        <FrameLayout
+            android:id="@+id/webViewHost"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:background="@color/swarm_bg" />
+
+        <!-- Thin neon progress bar -->
+        <ProgressBar
+            android:id="@+id/progressBar"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="3dp"
+            android:max="100"
+            android:progressDrawable="@android:drawable/progress_horizontal"
+            android:progressTint="@color/swarm_kick"
+            android:progressBackgroundTint="#229146FF"
+            android:visibility="gone" />
+
+        <!-- Thumb-friendly bottom Juicer navigation bar -->
+        <LinearLayout
+            android:id="@+id/bottomBar"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:background="@color/swarm_bar"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp">
+
+            <TextView
+                android:id="@+id/btnBack"
+                android:layout_width="34dp"
+                android:layout_height="36dp"
+                android:background="@drawable/bg_btn_pill"
+                android:gravity="center"
+                android:text="←"
+                android:textColor="@color/swarm_text"
+                android:textSize="16sp" />
+
+            <ImageView
+                android:id="@+id/btnHome"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:layout_marginStart="5dp"
+                android:background="@drawable/bg_btn_pill"
+                android:padding="4dp"
+                android:scaleType="centerCrop"
+                android:src="@drawable/swarm_logo"
+                android:contentDescription="Swarm Home" />
+
+            <EditText
+                android:id="@+id/urlInput"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_marginStart="6dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_url_pill"
+                android:hint="Search or URL..."
+                android:imeOptions="actionGo"
+                android:inputType="textUri"
+                android:maxLines="1"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:selectAllOnFocus="true"
+                android:singleLine="true"
+                android:textColor="@color/swarm_text"
+                android:textColorHint="@color/swarm_muted"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/btnShields"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:minWidth="46dp"
+                android:paddingStart="7dp"
+                android:paddingEnd="7dp"
+                android:background="@drawable/bg_shield_on"
+                android:gravity="center"
+                android:text="🛡 0"
+                android:textColor="#B7FF9A"
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnTabs"
+                android:layout_width="34dp"
+                android:layout_height="36dp"
+                android:layout_marginStart="5dp"
+                android:background="@drawable/bg_btn_pill"
+                android:gravity="center"
+                android:text="1"
+                android:textColor="@color/swarm_text"
+                android:textSize="12.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnMenu"
+                android:layout_width="32dp"
+                android:layout_height="36dp"
+                android:layout_marginStart="5dp"
+                android:background="@drawable/bg_btn_pill"
+                android:gravity="center"
+                android:text="⋮"
+                android:textColor="@color/swarm_text"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Fullscreen HTML5 video host -->
+    <FrameLayout
+        android:id="@+id/fullscreenHost"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#000000"
+        android:visibility="gone" />
+</FrameLayout>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="swarm_bg">#07060D</color>
+    <color name="swarm_bar">#100D1D</color>
+    <color name="swarm_surface">#18132B</color>
+    <color name="swarm_purple">#9146FF</color>
+    <color name="swarm_kick">#53FC18</color>
+    <color name="swarm_text">#F5F3FF</color>
+    <color name="swarm_muted">#A8A2C2</color>
+</resources>

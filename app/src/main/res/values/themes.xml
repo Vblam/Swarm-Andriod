@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Swarm" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/swarm_bg</item>
+        <item name="android:statusBarColor">@color/swarm_bg</item>
+        <item name="android:navigationBarColor">@color/swarm_bar</item>
+        <item name="colorPrimary">@color/swarm_purple</item>
+        <item name="colorSecondary">@color/swarm_kick</item>
+    </style>
+</resources>
