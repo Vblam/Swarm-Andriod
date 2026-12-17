@@ -2,6 +2,8 @@ package com.swarm.browser
 
 import android.annotation.SuppressLint
 import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -12,15 +14,18 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
+import android.os.Message
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.os.Message
 import android.webkit.CookieManager
 import android.webkit.ServiceWorkerClient
 import android.webkit.ServiceWorkerController
@@ -45,6 +50,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
@@ -53,24 +59,29 @@ import java.io.ByteArrayInputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
 
     private data class BrowserTab(
         val id: Long,
-        val webView: WebView,
-        var title: String = "Swarm Home",
+        val webView: SwarmWebView,
+        val isPrivate: Boolean = false,
+        var title: String = if (isPrivate) "Private Tab" else "Swarm Home",
         var url: String = SwarmHome.HOME_URL,
         var desktopMode: Boolean = false,
         var forceDark: Boolean = false,
+        var readerMode: Boolean = false,
         var speed: Float = 1.0f,
         var preview: Bitmap? = null,
         var adScriptHandler: ScriptHandler? = null
     )
 
+    private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var webViewHost: FrameLayout
     private lateinit var fullscreenHost: FrameLayout
     private lateinit var browserShell: LinearLayout
+    private lateinit var bottomBar: LinearLayout
     private lateinit var urlInput: EditText
     private lateinit var progressBar: ProgressBar
     private lateinit var btnBack: TextView
@@ -79,10 +90,18 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnTabs: TextView
     private lateinit var btnMenu: TextView
 
+    private lateinit var findBar: LinearLayout
+    private lateinit var findInput: EditText
+    private lateinit var findCount: TextView
+    private lateinit var btnFindPrev: TextView
+    private lateinit var btnFindNext: TextView
+    private lateinit var btnFindClose: TextView
+
     private lateinit var tabSwitcherOverlay: LinearLayout
     private lateinit var tabSwitcherTitle: TextView
     private lateinit var tabGridContainer: LinearLayout
     private lateinit var btnNewTabOverlay: TextView
+    private lateinit var btnNewPrivateTabOverlay: TextView
     private lateinit var btnCloseTabOverlay: TextView
 
     private lateinit var historyOverlay: LinearLayout
@@ -91,15 +110,65 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnClearHistory: TextView
     private lateinit var btnCloseHistory: TextView
 
+    private lateinit var bookmarksOverlay: LinearLayout
+    private lateinit var bookmarksSearch: EditText
+    private lateinit var bookmarksListContainer: LinearLayout
+    private lateinit var btnCloseBookmarks: TextView
+
+    private lateinit var downloadsOverlay: LinearLayout
+    private lateinit var downloadsListContainer: LinearLayout
+    private lateinit var btnClearDownloads: TextView
+    private lateinit var btnCloseDownloads: TextView
+
     private val tabs = mutableListOf<BrowserTab>()
     private var activeIndex = 0
     private var nextTabId = 1L
+    private var backgroundPlayEnabled = true
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
 
     private val desktopUa =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+    private val backgroundPlayJs = """
+        (function() {
+          if (window.__swarmBgPlayHooked) return;
+          window.__swarmBgPlayHooked = true;
+          try {
+            Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
+            Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true });
+            document.addEventListener('visibilitychange', e => e.stopImmediatePropagation(), true);
+            window.addEventListener('pagehide', e => e.stopImmediatePropagation(), true);
+          } catch (_) {}
+        })();
+    """.trimIndent()
+
+    private val readerModeEnableJs = """
+        (function() {
+          if (document.getElementById('__swarmReader')) return;
+          const main = document.querySelector('article, main, [role="main"], .post-content, .article-body') || document.body;
+          const title = document.title || location.hostname;
+          const blocks = [];
+          main.querySelectorAll('h1,h2,h3,p,li,blockquote,pre').forEach(el => {
+            const t = (el.innerText || '').trim();
+            if (t.length > 25 || /^H[1-3]$/.test(el.tagName)) {
+              blocks.push('<' + el.tagName.toLowerCase() + '>' + t.replace(/</g,'&lt;') + '</' + el.tagName.toLowerCase() + '>');
+            }
+          });
+          const bodyHtml = blocks.length ? blocks.join('') : '<p>' + (main.innerText || '').replace(/</g,'&lt;').replace(/\n+/g,'</p><p>') + '</p>';
+          const overlay = document.createElement('div');
+          overlay.id = '__swarmReader';
+          overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#0d0b16;color:#ebe7f5;overflow-y:auto;padding:24px 18px 80px;font-family:Georgia,serif;line-height:1.72;font-size:18px;';
+          overlay.innerHTML = '<div style="max-width:680px;margin:0 auto;">' +
+            '<h1 style="font-family:system-ui,sans-serif;font-size:24px;line-height:1.3;color:#fff;margin-bottom:18px;">' + title.replace(/</g,'&lt;') + '</h1>' +
+            bodyHtml + '</div>';
+          document.body.appendChild(overlay);
+        })();
+    """.trimIndent()
+
+    private val readerModeDisableJs =
+        "(() => { const el = document.getElementById('__swarmReader'); if (el) el.remove(); })();"
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -121,9 +190,11 @@ class MainActivity : AppCompatActivity() {
             })
         } catch (_: Exception) {}
 
+        swipeRefresh = findViewById(R.id.swipeRefresh)
         webViewHost = findViewById(R.id.webViewHost)
         fullscreenHost = findViewById(R.id.fullscreenHost)
         browserShell = findViewById(R.id.browserShell)
+        bottomBar = findViewById(R.id.bottomBar)
         urlInput = findViewById(R.id.urlInput)
         progressBar = findViewById(R.id.progressBar)
         btnBack = findViewById(R.id.btnBack)
@@ -132,10 +203,18 @@ class MainActivity : AppCompatActivity() {
         btnTabs = findViewById(R.id.btnTabs)
         btnMenu = findViewById(R.id.btnMenu)
 
+        findBar = findViewById(R.id.findBar)
+        findInput = findViewById(R.id.findInput)
+        findCount = findViewById(R.id.findCount)
+        btnFindPrev = findViewById(R.id.btnFindPrev)
+        btnFindNext = findViewById(R.id.btnFindNext)
+        btnFindClose = findViewById(R.id.btnFindClose)
+
         tabSwitcherOverlay = findViewById(R.id.tabSwitcherOverlay)
         tabSwitcherTitle = findViewById(R.id.tabSwitcherTitle)
         tabGridContainer = findViewById(R.id.tabGridContainer)
         btnNewTabOverlay = findViewById(R.id.btnNewTabOverlay)
+        btnNewPrivateTabOverlay = findViewById(R.id.btnNewPrivateTabOverlay)
         btnCloseTabOverlay = findViewById(R.id.btnCloseTabOverlay)
 
         historyOverlay = findViewById(R.id.historyOverlay)
@@ -144,29 +223,89 @@ class MainActivity : AppCompatActivity() {
         btnClearHistory = findViewById(R.id.btnClearHistory)
         btnCloseHistory = findViewById(R.id.btnCloseHistory)
 
+        bookmarksOverlay = findViewById(R.id.bookmarksOverlay)
+        bookmarksSearch = findViewById(R.id.bookmarksSearch)
+        bookmarksListContainer = findViewById(R.id.bookmarksListContainer)
+        btnCloseBookmarks = findViewById(R.id.btnCloseBookmarks)
+
+        downloadsOverlay = findViewById(R.id.downloadsOverlay)
+        downloadsListContainer = findViewById(R.id.downloadsListContainer)
+        btnClearDownloads = findViewById(R.id.btnClearDownloads)
+        btnCloseDownloads = findViewById(R.id.btnCloseDownloads)
+
         setupControls()
+        setupSwipeGestures()
         setupBackGesture()
 
         val initialUrl = intent?.dataString
-        openNewTab(initialUrl ?: SwarmHome.HOME_URL, activate = true)
+        openNewTab(initialUrl ?: SwarmHome.HOME_URL, activate = true, isPrivate = false)
 
         window.decorView.postDelayed({
             AutoUpdater.checkForUpdates(this, silent = true)
         }, 2500L)
     }
 
+    override fun onResume() {
+        super.onResume()
+        BackgroundMediaService.stop(this)
+        currentTab()?.webView?.onResume()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        val tab = currentTab() ?: return
+        if (tab.isPrivate) {
+            // NEVER allow background playback in Private/Incognito mode
+            tab.webView.backgroundPlayEnabled = false
+            tab.webView.evaluateJavascript(
+                "document.querySelectorAll('video,audio').forEach(m => { try { m.pause(); } catch(_){} });",
+                null
+            )
+            tab.webView.onPause()
+            BackgroundMediaService.stop(this)
+        } else if (backgroundPlayEnabled && tab.url.startsWith("http")) {
+            tab.webView.backgroundPlayEnabled = true
+            BackgroundMediaService.start(this, tab.title)
+        } else {
+            tab.webView.backgroundPlayEnabled = false
+            tab.webView.onPause()
+            BackgroundMediaService.stop(this)
+        }
+    }
+
+    override fun onDestroy() {
+        BackgroundMediaService.stop(this)
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val incoming = intent.dataString
         if (!incoming.isNullOrBlank()) {
-            openNewTab(incoming, activate = true)
+            openNewTab(incoming, activate = true, isPrivate = false)
         }
     }
 
     private fun setupControls() {
+        // Pull-to-refresh only when scrolled to top of page
+        swipeRefresh.setColorSchemeColors(Color.parseColor("#53FC18"), Color.parseColor("#9146FF"))
+        swipeRefresh.setProgressBackgroundColorSchemeColor(Color.parseColor("#130F24"))
+        swipeRefresh.setOnChildScrollUpCallback { _, _ ->
+            (currentTab()?.webView?.scrollY ?: 0) > 0
+        }
+        swipeRefresh.setOnRefreshListener {
+            val tab = currentTab()
+            if (tab == null || tab.url == SwarmHome.HOME_URL) {
+                swipeRefresh.isRefreshing = false
+                tab?.let { loadHome(it) }
+            } else {
+                tab.webView.reload()
+            }
+        }
+
         btnBack.setOnClickListener {
-            val wv = currentTab()?.webView ?: return@setOnClickListener
-            if (wv.canGoBack()) wv.goBack() else loadHome(currentTab()!!)
+            val tab = currentTab() ?: return@setOnClickListener
+            if (tab.webView.canGoBack()) tab.webView.goBack() else loadHome(tab)
         }
 
         btnHome.setOnClickListener {
@@ -185,7 +324,6 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
             currentTab()?.webView?.reload()
         }
-
         btnShields.setOnLongClickListener {
             showShieldsInspector()
             true
@@ -195,7 +333,11 @@ class MainActivity : AppCompatActivity() {
         btnCloseTabOverlay.setOnClickListener { tabSwitcherOverlay.visibility = View.GONE }
         btnNewTabOverlay.setOnClickListener {
             tabSwitcherOverlay.visibility = View.GONE
-            openNewTab(SwarmHome.HOME_URL, activate = true)
+            openNewTab(SwarmHome.HOME_URL, activate = true, isPrivate = false)
+        }
+        btnNewPrivateTabOverlay.setOnClickListener {
+            tabSwitcherOverlay.visibility = View.GONE
+            openNewTab(SwarmHome.HOME_URL, activate = true, isPrivate = true)
         }
 
         btnCloseHistory.setOnClickListener { historyOverlay.visibility = View.GONE }
@@ -212,6 +354,41 @@ class MainActivity : AppCompatActivity() {
             override fun afterTextChanged(s: Editable?) {}
         })
 
+        btnCloseBookmarks.setOnClickListener { bookmarksOverlay.visibility = View.GONE }
+        bookmarksSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                renderBookmarksList(s?.toString() ?: "")
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+
+        btnCloseDownloads.setOnClickListener { downloadsOverlay.visibility = View.GONE }
+        btnClearDownloads.setOnClickListener {
+            DownloadStore.clear(this)
+            renderDownloadsList()
+            Toast.makeText(this, "Downloads list cleared", Toast.LENGTH_SHORT).show()
+        }
+
+        // Find-in-Page controls
+        findInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                val q = s?.toString() ?: ""
+                val wv = currentTab()?.webView ?: return
+                if (q.isEmpty()) {
+                    wv.clearMatches()
+                    findCount.text = "0/0"
+                } else {
+                    wv.findAllAsync(q)
+                }
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        btnFindPrev.setOnClickListener { currentTab()?.webView?.findNext(false) }
+        btnFindNext.setOnClickListener { currentTab()?.webView?.findNext(true) }
+        btnFindClose.setOnClickListener { closeFindBar() }
+
         btnMenu.setOnClickListener { showOverflowMenu(it) }
 
         urlInput.setOnEditorActionListener { _, actionId, event ->
@@ -226,11 +403,44 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupSwipeGestures() {
+        val detector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onFling(
+                e1: MotionEvent?,
+                e2: MotionEvent,
+                velocityX: Float,
+                velocityY: Float
+            ): Boolean {
+                if (e1 == null || tabs.size < 2) return false
+                val dx = e2.x - e1.x
+                val dy = e2.y - e1.y
+                if (abs(dx) > dp(55) && abs(dx) > abs(dy) * 1.4f) {
+                    val next = if (dx < 0) (activeIndex + 1) % tabs.size else (activeIndex - 1 + tabs.size) % tabs.size
+                    switchToTab(next)
+                    Toast.makeText(this@MainActivity, tabs[next].title.take(28), Toast.LENGTH_SHORT).show()
+                    return true
+                }
+                return false
+            }
+        })
+        val touchListener = View.OnTouchListener { _, event ->
+            detector.onTouchEvent(event)
+            false
+        }
+        bottomBar.setOnTouchListener(touchListener)
+        urlInput.setOnTouchListener(touchListener)
+    }
+
     private fun setupBackGesture() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (customView != null) {
                     exitFullscreenVideo()
+                    return
+                }
+                if (findBar.visibility == View.VISIBLE) {
+                    closeFindBar()
                     return
                 }
                 if (tabSwitcherOverlay.visibility == View.VISIBLE) {
@@ -239,6 +449,14 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (historyOverlay.visibility == View.VISIBLE) {
                     historyOverlay.visibility = View.GONE
+                    return
+                }
+                if (bookmarksOverlay.visibility == View.VISIBLE) {
+                    bookmarksOverlay.visibility = View.GONE
+                    return
+                }
+                if (downloadsOverlay.visibility == View.VISIBLE) {
+                    downloadsOverlay.visibility = View.GONE
                     return
                 }
                 val tab = currentTab()
@@ -274,25 +492,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createConfiguredWebView(tabId: Long): WebView {
-        val wv = WebView(this)
+    private fun createConfiguredWebView(tabId: Long, isPrivate: Boolean): SwarmWebView {
+        val wv = SwarmWebView(this)
+        wv.backgroundPlayEnabled = !isPrivate && backgroundPlayEnabled
         wv.setBackgroundColor(Color.parseColor("#07060D"))
         val s = wv.settings
         s.javaScriptEnabled = true
         s.domStorageEnabled = true
-        s.databaseEnabled = true
+        s.databaseEnabled = !isPrivate
         s.mediaPlaybackRequiresUserGesture = false
         s.builtInZoomControls = true
         s.displayZoomControls = false
         s.useWideViewPort = true
         s.loadWithOverviewMode = true
         s.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        s.cacheMode = WebSettings.LOAD_DEFAULT
+        s.cacheMode = if (isPrivate) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
         s.javaScriptCanOpenWindowsAutomatically = false
         s.setSupportMultipleWindows(true)
 
         CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(wv, !isPrivate)
+
+        wv.setFindListener { activeMatchOrdinal, numberOfMatches, _ ->
+            if (tabId == currentTab()?.id) {
+                val cur = if (numberOfMatches > 0) activeMatchOrdinal + 1 else 0
+                findCount.text = "$cur/$numberOfMatches"
+            }
+        }
 
         wv.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
@@ -334,21 +560,34 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageCommitVisible(view: WebView?, url: String?) {
                 super.onPageCommitVisible(view, url)
+                val tab = tabs.find { it.id == tabId }
                 if (AdblockEngine.enabled && url != null && url.startsWith("http")) {
                     view?.evaluateJavascript(AdblockEngine.DOCUMENT_START_SCRIPT, null)
                     AdblockEngine.buildSiteCosmeticJs(url)?.let { view?.evaluateJavascript(it, null) }
                 }
+                if (tab != null && !tab.isPrivate && backgroundPlayEnabled && url != null && url.startsWith("http")) {
+                    view?.evaluateJavascript(backgroundPlayJs, null)
+                }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+                if (tabId == currentTab()?.id) {
+                    swipeRefresh.isRefreshing = false
+                }
                 val tab = tabs.find { it.id == tabId } ?: return
+                tab.readerMode = false
                 if (!url.isNullOrBlank() && url != "about:blank" && !url.startsWith("data:") && !url.startsWith("https://swarm.local")) {
                     tab.url = url
-                    HistoryStore.record(this@MainActivity, tab.title, url)
+                    if (!tab.isPrivate) {
+                        HistoryStore.record(this@MainActivity, tab.title, url)
+                    }
                 }
                 if (AdblockEngine.enabled && tab.url.startsWith("http")) {
                     view?.evaluateJavascript(AdblockEngine.DOCUMENT_START_SCRIPT, null)
                     AdblockEngine.buildSiteCosmeticJs(tab.url)?.let { view?.evaluateJavascript(it, null) }
+                }
+                if (!tab.isPrivate && backgroundPlayEnabled && tab.url.startsWith("http")) {
+                    view?.evaluateJavascript(backgroundPlayJs, null)
                 }
                 if (tab.forceDark && tab.url.startsWith("http")) {
                     applyForceDark(tab, true)
@@ -369,6 +608,7 @@ class MainActivity : AppCompatActivity() {
                 isUserGesture: Boolean,
                 resultMsg: Message?
             ): Boolean {
+                val parentPrivate = tabs.find { it.id == tabId }?.isPrivate ?: false
                 if (AdblockEngine.enabled) {
                     if (!isUserGesture) {
                         AdblockEngine.recordBlocked("popup/redirect blocked")
@@ -381,7 +621,6 @@ class MainActivity : AppCompatActivity() {
                     val isRealLink = (type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
                         type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE)
                     if (!isRealLink || extra.isNullOrBlank() || !extra.startsWith("http")) {
-                        // Kill video-tap popunders and invisible overlay hijacks
                         AdblockEngine.recordBlocked("popup/redirect blocked")
                         updateShieldsUi()
                         return false
@@ -390,12 +629,12 @@ class MainActivity : AppCompatActivity() {
                         updateShieldsUi()
                         return false
                     }
-                    openNewTab(extra, activate = true)
+                    openNewTab(extra, activate = true, isPrivate = parentPrivate)
                     return false
                 }
                 val hitUrl = view?.hitTestResult?.extra
                 if (!hitUrl.isNullOrBlank() && hitUrl.startsWith("http")) {
-                    openNewTab(hitUrl, activate = true)
+                    openNewTab(hitUrl, activate = true, isPrivate = parentPrivate)
                 }
                 return false
             }
@@ -404,6 +643,7 @@ class MainActivity : AppCompatActivity() {
                 if (tabId == currentTab()?.id) {
                     progressBar.progress = newProgress
                     progressBar.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
+                    if (newProgress >= 100) swipeRefresh.isRefreshing = false
                 }
             }
 
@@ -411,7 +651,7 @@ class MainActivity : AppCompatActivity() {
                 val tab = tabs.find { it.id == tabId } ?: return
                 if (!title.isNullOrBlank()) {
                     tab.title = title
-                    if (tab.url.startsWith("http")) {
+                    if (!tab.isPrivate && tab.url.startsWith("http")) {
                         HistoryStore.updateTitle(this@MainActivity, tab.url, title)
                     }
                 }
@@ -450,7 +690,8 @@ class MainActivity : AppCompatActivity() {
                 req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
                 val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                dm.enqueue(req)
+                val dlId = dm.enqueue(req)
+                DownloadStore.record(this, dlId, fileName, url, mimeType ?: "*/*")
                 Toast.makeText(this, "Downloading $fileName", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
                 Toast.makeText(this, "Download failed: ${e.message}", Toast.LENGTH_SHORT).show()
@@ -482,11 +723,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun openNewTab(url: String, activate: Boolean) {
+    private fun openNewTab(url: String, activate: Boolean, isPrivate: Boolean = false) {
         currentTab()?.let { capturePreview(it) }
         val id = nextTabId++
-        val wv = createConfiguredWebView(id)
-        val tab = BrowserTab(id = id, webView = wv, url = url)
+        val wv = createConfiguredWebView(id, isPrivate)
+        val tab = BrowserTab(id = id, webView = wv, isPrivate = isPrivate, url = url)
         syncDocumentStartScript(tab)
         tabs.add(tab)
         if (url == SwarmHome.HOME_URL) {
@@ -503,8 +744,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadHome(tab: BrowserTab) {
         tab.url = SwarmHome.HOME_URL
-        tab.title = "Swarm Home"
-        val html = SwarmHome.renderHtml(this, AdblockEngine.count())
+        tab.title = if (tab.isPrivate) "🕶 Private Home" else "Swarm Home"
+        tab.readerMode = false
+        val pinned = if (tab.isPrivate) emptyList() else BookmarkStore.pinnedItems(this)
+        val html = SwarmHome.renderHtml(this, AdblockEngine.count(), pinned, tab.isPrivate)
         tab.webView.loadDataWithBaseURL("https://swarm.local/", html, "text/html", "UTF-8", null)
         if (tab.id == currentTab()?.id) {
             syncBarToActiveTab()
@@ -514,6 +757,7 @@ class MainActivity : AppCompatActivity() {
     private fun switchToTab(index: Int) {
         if (index !in tabs.indices) return
         currentTab()?.let { if (activeIndex != index) capturePreview(it) }
+        closeFindBar()
         activeIndex = index
         webViewHost.removeAllViews()
         val tab = tabs[activeIndex]
@@ -524,17 +768,37 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
+        syncPrivacyWindowFlag()
         syncBarToActiveTab()
         updateTabCount()
+    }
+
+    private fun syncPrivacyWindowFlag() {
+        val isPriv = currentTab()?.isPrivate == true
+        if (isPriv) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            urlInput.hint = "🕶 Private search or URL..."
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            urlInput.hint = "Search or URL..."
+        }
     }
 
     private fun closeTab(index: Int) {
         if (index !in tabs.indices) return
         val removed = tabs.removeAt(index)
         removed.webView.stopLoading()
+        if (removed.isPrivate) {
+            removed.webView.clearCache(true)
+            removed.webView.clearFormData()
+            removed.webView.clearHistory()
+            if (tabs.none { it.isPrivate }) {
+                CookieManager.getInstance().removeSessionCookies(null)
+            }
+        }
         removed.webView.destroy()
         if (tabs.isEmpty()) {
-            openNewTab(SwarmHome.HOME_URL, activate = true)
+            openNewTab(SwarmHome.HOME_URL, activate = true, isPrivate = false)
         } else {
             val next = when {
                 index < activeIndex -> activeIndex - 1
@@ -569,18 +833,21 @@ class MainActivity : AppCompatActivity() {
             }
 
             val isActive = idx == activeIndex
+            val strokeColor = when {
+                isActive && tab.isPrivate -> "#C084FC"
+                isActive -> "#53FC18"
+                tab.isPrivate -> "#9333EA"
+                else -> "#4D9146FF"
+            }
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, dp(220), 1f).apply {
                     if (idx % 2 == 0) rightMargin = dp(5) else leftMargin = dp(5)
                 }
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#130F24"))
+                    setColor(Color.parseColor(if (tab.isPrivate) "#160E2B" else "#130F24"))
                     cornerRadius = dp(14).toFloat()
-                    setStroke(
-                        dp(if (isActive) 2 else 1),
-                        Color.parseColor(if (isActive) "#53FC18" else "#4D9146FF")
-                    )
+                    setStroke(dp(if (isActive) 2 else 1), Color.parseColor(strokeColor))
                 }
                 clipToOutline = true
                 setOnClickListener {
@@ -589,18 +856,18 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            // Card header: title + X close button for ANY tab
             val header = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setBackgroundColor(Color.parseColor("#1B1533"))
+                setBackgroundColor(Color.parseColor(if (tab.isPrivate) "#26164A" else "#1B1533"))
                 setPadding(dp(10), dp(6), dp(6), dp(6))
             }
 
             val titleTv = TextView(this).apply {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                text = tab.title.ifBlank { tab.url }
-                setTextColor(Color.parseColor("#F5F3FF"))
+                val baseTitle = tab.title.ifBlank { tab.url }
+                text = if (tab.isPrivate && !baseTitle.startsWith("🕶")) "🕶 $baseTitle" else baseTitle
+                setTextColor(Color.parseColor(if (tab.isPrivate) "#E9D5FF" else "#F5F3FF"))
                 textSize = 12f
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
@@ -622,7 +889,6 @@ class MainActivity : AppCompatActivity() {
             header.addView(closeBtn)
             card.addView(header)
 
-            // Live webpage screenshot preview
             val img = ImageView(this).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -643,7 +909,6 @@ class MainActivity : AppCompatActivity() {
             row?.addView(card)
         }
 
-        // Keep single odd card half-width cleanly
         if (tabs.size % 2 == 1 && row != null) {
             val spacer = View(this).apply {
                 layoutParams = LinearLayout.LayoutParams(0, dp(220), 1f).apply { leftMargin = dp(5) }
@@ -665,77 +930,248 @@ class MainActivity : AppCompatActivity() {
             q.isEmpty() || it.title.lowercase().contains(q) || it.url.lowercase().contains(q)
         }
         if (items.isEmpty()) {
-            val empty = TextView(this).apply {
-                text = if (q.isEmpty()) "No history yet." else "No matching history."
-                setTextColor(Color.parseColor("#A8A2C2"))
-                textSize = 14f
-                setPadding(dp(12), dp(24), dp(12), dp(24))
-                gravity = Gravity.CENTER
-            }
-            historyListContainer.addView(empty)
+            historyListContainer.addView(emptyLabel(if (q.isEmpty()) "No history yet." else "No matching history."))
             return
         }
 
         val fmt = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
         items.forEach { item ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(8) }
-                setPadding(dp(12), dp(10), dp(8), dp(10))
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#130F24"))
-                    cornerRadius = dp(12).toFloat()
-                    setStroke(dp(1), Color.parseColor("#339146FF"))
-                }
-                setOnClickListener {
-                    historyOverlay.visibility = View.GONE
-                    navigateActive(item.url)
-                }
+            val row = listRowCard {
+                historyOverlay.visibility = View.GONE
+                navigateActive(item.url)
             }
-
-            val col = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            val col = listTextCol(item.title, "${item.url}  ·  ${if (item.timestamp > 0) fmt.format(Date(item.timestamp)) else ""}")
+            val delBtn = iconActionBtn("✕", "#FCA5A5") {
+                HistoryStore.delete(this, item.url)
+                renderHistoryList(historySearch.text.toString())
             }
-
-            val titleTv = TextView(this).apply {
-                text = item.title
-                setTextColor(Color.parseColor("#F5F3FF"))
-                textSize = 13.5f
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            }
-
-            val timeStr = if (item.timestamp > 0) fmt.format(Date(item.timestamp)) else ""
-            val metaTv = TextView(this).apply {
-                text = "${item.url}  ·  $timeStr"
-                setTextColor(Color.parseColor("#A8A2C2"))
-                textSize = 11.5f
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            }
-
-            val delBtn = TextView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
-                gravity = Gravity.CENTER
-                text = "✕"
-                setTextColor(Color.parseColor("#FCA5A5"))
-                textSize = 13f
-                setOnClickListener {
-                    HistoryStore.delete(this@MainActivity, item.url)
-                    renderHistoryList(historySearch.text.toString())
-                }
-            }
-
-            col.addView(titleTv)
-            col.addView(metaTv)
             row.addView(col)
             row.addView(delBtn)
             historyListContainer.addView(row)
+        }
+    }
+
+    private fun openBookmarksPage() {
+        bookmarksSearch.setText("")
+        renderBookmarksList("")
+        bookmarksOverlay.visibility = View.VISIBLE
+    }
+
+    private fun renderBookmarksList(query: String) {
+        bookmarksListContainer.removeAllViews()
+        val q = query.trim().lowercase()
+        val items = BookmarkStore.load(this).filter {
+            q.isEmpty() || it.title.lowercase().contains(q) || it.url.lowercase().contains(q)
+        }
+        if (items.isEmpty()) {
+            bookmarksListContainer.addView(emptyLabel("No bookmarks yet. Tap ⋮ → Bookmark Page to save sites."))
+            return
+        }
+
+        items.forEach { item ->
+            val row = listRowCard {
+                bookmarksOverlay.visibility = View.GONE
+                navigateActive(item.url)
+            }
+            val sub = if (item.pinned) "📌 Pinned to Home  ·  ${item.url}" else item.url
+            val col = listTextCol(item.title, sub)
+            val pinBtn = iconActionBtn("📌", if (item.pinned) "#53FC18" else "#A8A2C2") {
+                val pinned = BookmarkStore.pinToHome(this, item.title, item.url)
+                Toast.makeText(this, if (pinned) "Pinned to Home" else "Unpinned from Home", Toast.LENGTH_SHORT).show()
+                renderBookmarksList(bookmarksSearch.text.toString())
+                tabs.filter { it.url == SwarmHome.HOME_URL && !it.isPrivate }.forEach { loadHome(it) }
+            }
+            val delBtn = iconActionBtn("✕", "#FCA5A5") {
+                BookmarkStore.delete(this, item.url)
+                renderBookmarksList(bookmarksSearch.text.toString())
+                tabs.filter { it.url == SwarmHome.HOME_URL && !it.isPrivate }.forEach { loadHome(it) }
+            }
+            row.addView(col)
+            row.addView(pinBtn)
+            row.addView(delBtn)
+            bookmarksListContainer.addView(row)
+        }
+    }
+
+    private fun openDownloadsPage() {
+        renderDownloadsList()
+        downloadsOverlay.visibility = View.VISIBLE
+    }
+
+    private fun renderDownloadsList() {
+        downloadsListContainer.removeAllViews()
+        val items = DownloadStore.load(this)
+        if (items.isEmpty()) {
+            downloadsListContainer.addView(emptyLabel("No downloads yet."))
+            return
+        }
+
+        val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val fmt = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
+
+        items.forEach { item ->
+            var statusLabel = "Saved"
+            var isDone = false
+            try {
+                val q = DownloadManager.Query().setFilterById(item.downloadId)
+                dm.query(q)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val st = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                        val soFar = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                        val total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                        statusLabel = when (st) {
+                            DownloadManager.STATUS_SUCCESSFUL -> {
+                                isDone = true
+                                "Completed (${formatBytes(total)})"
+                            }
+                            DownloadManager.STATUS_RUNNING -> {
+                                if (total > 0) "Downloading ${(soFar * 100 / total)}%" else "Downloading..."
+                            }
+                            DownloadManager.STATUS_PENDING -> "Queued..."
+                            DownloadManager.STATUS_PAUSED -> "Paused"
+                            DownloadManager.STATUS_FAILED -> "Failed"
+                            else -> "Saved"
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+
+            val row = listRowCard {
+                openDownloadedFile(dm, item)
+            }
+            val timeStr = if (item.timestamp > 0) fmt.format(Date(item.timestamp)) else ""
+            val col = listTextCol(item.fileName, "$statusLabel  ·  $timeStr")
+
+            val shareBtn = iconActionBtn("📤", "#C4B5FD") {
+                shareDownloadedFile(dm, item, isDone)
+            }
+            val delBtn = iconActionBtn("✕", "#FCA5A5") {
+                DownloadStore.remove(this, item.downloadId)
+                renderDownloadsList()
+            }
+            row.addView(col)
+            row.addView(shareBtn)
+            row.addView(delBtn)
+            downloadsListContainer.addView(row)
+        }
+    }
+
+    private fun openDownloadedFile(dm: DownloadManager, item: DownloadEntry) {
+        try {
+            val uri = dm.getUriForDownloadedFile(item.downloadId)
+            if (uri != null) {
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, item.mimeType)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(intent)
+            } else {
+                startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+            }
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+            } catch (_: Exception) {
+                Toast.makeText(this, "Cannot open file", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun shareDownloadedFile(dm: DownloadManager, item: DownloadEntry, isDone: Boolean) {
+        try {
+            val uri = if (isDone) dm.getUriForDownloadedFile(item.downloadId) else null
+            if (uri != null) {
+                val share = Intent(Intent.ACTION_SEND).apply {
+                    type = item.mimeType
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(share, "Share ${item.fileName}"))
+            } else {
+                Toast.makeText(this, "Wait for download to finish", Toast.LENGTH_SHORT).show()
+            }
+        } catch (_: Exception) {
+            Toast.makeText(this, "Unable to share file", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun formatBytes(bytes: Long): String {
+        if (bytes <= 0) return ""
+        return when {
+            bytes >= 1024 * 1024 * 1024 -> String.format("%.1f GB", bytes / (1024.0 * 1024 * 1024))
+            bytes >= 1024 * 1024 -> String.format("%.1f MB", bytes / (1024.0 * 1024))
+            bytes >= 1024 -> String.format("%.0f KB", bytes / 1024.0)
+            else -> "$bytes B"
+        }
+    }
+
+    private fun emptyLabel(text: String): TextView = TextView(this).apply {
+        this.text = text
+        setTextColor(Color.parseColor("#A8A2C2"))
+        textSize = 14f
+        setPadding(dp(12), dp(24), dp(12), dp(24))
+        gravity = Gravity.CENTER
+    }
+
+    private fun listRowCard(onClick: () -> Unit): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(8) }
+        setPadding(dp(12), dp(10), dp(8), dp(10))
+        background = GradientDrawable().apply {
+            setColor(Color.parseColor("#130F24"))
+            cornerRadius = dp(12).toFloat()
+            setStroke(dp(1), Color.parseColor("#339146FF"))
+        }
+        setOnClickListener { onClick() }
+    }
+
+    private fun listTextCol(title: String, subtitle: String): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        addView(TextView(this@MainActivity).apply {
+            text = title
+            setTextColor(Color.parseColor("#F5F3FF"))
+            textSize = 13.5f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        addView(TextView(this@MainActivity).apply {
+            text = subtitle
+            setTextColor(Color.parseColor("#A8A2C2"))
+            textSize = 11.5f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+    }
+
+    private fun iconActionBtn(symbol: String, colorHex: String, onClick: () -> Unit): TextView =
+        TextView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+            gravity = Gravity.CENTER
+            text = symbol
+            setTextColor(Color.parseColor(colorHex))
+            textSize = 13.5f
+            setOnClickListener { onClick() }
+        }
+
+    private fun openFindBar() {
+        findBar.visibility = View.VISIBLE
+        findInput.setText("")
+        findCount.text = "0/0"
+        findInput.requestFocus()
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.showSoftInput(findInput, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private fun closeFindBar() {
+        if (findBar.visibility == View.VISIBLE) {
+            findBar.visibility = View.GONE
+            currentTab()?.webView?.clearMatches()
+            hideKeyboard()
         }
     }
 
@@ -777,22 +1213,34 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateTabCount() {
-        btnTabs.text = tabs.size.toString()
+        val priv = currentTab()?.isPrivate == true
+        btnTabs.text = if (priv) "🕶${tabs.size}" else tabs.size.toString()
     }
 
     private fun showOverflowMenu(anchor: View) {
         val tab = currentTab() ?: return
+        val isHttp = tab.url.startsWith("http")
+        val isBookmarked = isHttp && BookmarkStore.isBookmarked(this, tab.url)
+
         val popup = PopupMenu(this, anchor)
         popup.menu.add(0, 1, 0, "↻ Reload")
         popup.menu.add(0, 2, 1, "→ Forward")
-        popup.menu.add(0, 9, 2, "🕒 History")
-        popup.menu.add(0, 3, 3, if (tab.desktopMode) "✓ Desktop Site" else "Desktop Site")
-        popup.menu.add(0, 4, 4, if (tab.forceDark) "✓ Force Dark Mode" else "🌙 Force Dark Mode")
-        popup.menu.add(0, 5, 5, "⚡ Video Speed (${tab.speed}x)")
-        popup.menu.add(0, 6, 6, "🟣 Watch xQc on Twitch")
-        popup.menu.add(0, 7, 7, "🟢 Watch xQc on Kick")
-        popup.menu.add(0, 8, 8, "🧹 Clear Cache")
-        popup.menu.add(0, 10, 9, "🔄 Check for Updates (v${BuildConfig.VERSION_NAME})")
+        popup.menu.add(0, 11, 2, "🕶 New Private Tab")
+        popup.menu.add(0, 12, 3, if (isBookmarked) "★ Remove Bookmark" else "☆ Bookmark Page")
+        popup.menu.add(0, 13, 4, "📌 Pin to Home")
+        popup.menu.add(0, 14, 5, "⭐ Bookmarks")
+        popup.menu.add(0, 9, 6, "🕒 History")
+        popup.menu.add(0, 15, 7, "⬇ Downloads")
+        popup.menu.add(0, 16, 8, "🔍 Find in Page")
+        popup.menu.add(0, 17, 9, "📤 Share Page")
+        popup.menu.add(0, 18, 10, "📋 Copy URL")
+        popup.menu.add(0, 19, 11, if (tab.readerMode) "✓ 📖 Reader Mode" else "📖 Reader Mode")
+        popup.menu.add(0, 20, 12, if (backgroundPlayEnabled) "✓ 🎧 Background Play" else "🎧 Background Play")
+        popup.menu.add(0, 3, 13, if (tab.desktopMode) "✓ Desktop Site" else "Desktop Site")
+        popup.menu.add(0, 4, 14, if (tab.forceDark) "✓ Force Dark Mode" else "🌙 Force Dark Mode")
+        popup.menu.add(0, 5, 15, "⚡ Video Speed (${tab.speed}x)")
+        popup.menu.add(0, 8, 16, "🧹 Clear Cache")
+        popup.menu.add(0, 10, 17, "🔄 Check for Updates (v${BuildConfig.VERSION_NAME})")
 
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
@@ -808,14 +1256,70 @@ class MainActivity : AppCompatActivity() {
                     applyForceDark(tab, tab.forceDark)
                 }
                 5 -> showSpeedPicker(tab)
-                6 -> openNewTab("https://www.twitch.tv/xqc", activate = true)
-                7 -> openNewTab("https://kick.com/xqc", activate = true)
                 8 -> {
                     tab.webView.clearCache(true)
                     Toast.makeText(this, "Cache cleared", Toast.LENGTH_SHORT).show()
                 }
                 9 -> openHistoryPage()
                 10 -> AutoUpdater.checkForUpdates(this, silent = false)
+                11 -> openNewTab(SwarmHome.HOME_URL, activate = true, isPrivate = true)
+                12 -> {
+                    if (!isHttp) {
+                        Toast.makeText(this, "Open a website first", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val added = BookmarkStore.toggleBookmark(this, tab.title, tab.url)
+                        Toast.makeText(this, if (added) "Bookmarked!" else "Bookmark removed", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                13 -> {
+                    if (!isHttp) {
+                        Toast.makeText(this, "Open a website first", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val pinned = BookmarkStore.pinToHome(this, tab.title, tab.url)
+                        Toast.makeText(this, if (pinned) "Pinned to Home!" else "Unpinned from Home", Toast.LENGTH_SHORT).show()
+                        tabs.filter { it.url == SwarmHome.HOME_URL && !it.isPrivate }.forEach { loadHome(it) }
+                    }
+                }
+                14 -> openBookmarksPage()
+                15 -> openDownloadsPage()
+                16 -> openFindBar()
+                17 -> {
+                    if (isHttp) {
+                        val share = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, tab.title)
+                            putExtra(Intent.EXTRA_TEXT, tab.url)
+                        }
+                        startActivity(Intent.createChooser(share, "Share URL"))
+                    }
+                }
+                18 -> {
+                    if (isHttp) {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("URL", tab.url))
+                        Toast.makeText(this, "URL copied!", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                19 -> {
+                    if (isHttp) {
+                        tab.readerMode = !tab.readerMode
+                        tab.webView.evaluateJavascript(
+                            if (tab.readerMode) readerModeEnableJs else readerModeDisableJs,
+                            null
+                        )
+                    }
+                }
+                20 -> {
+                    backgroundPlayEnabled = !backgroundPlayEnabled
+                    tabs.forEach { t ->
+                        t.webView.backgroundPlayEnabled = !t.isPrivate && backgroundPlayEnabled
+                    }
+                    Toast.makeText(
+                        this,
+                        if (backgroundPlayEnabled) "Background Play ON (disabled in Private tabs)" else "Background Play OFF",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
             true
         }

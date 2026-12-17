@@ -122,19 +122,19 @@ jobs:
       - name: Stage APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/Swarm-Android-v0.2.2.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/Swarm-Android-v0.3.0.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Swarm-Android-v0.2.2
-          path: dist/Swarm-Android-v0.2.2.apk
+          name: Swarm-Android-v0.3.0
+          path: dist/Swarm-Android-v0.3.0.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.2.2
-          name: Swarm Android v0.2.2 (Juicer Edition — EasyList + Document-Start Adblock)
-          files: dist/Swarm-Android-v0.2.2.apk
+          tag_name: v0.3.0
+          name: Swarm Android v0.3.0 (Juicer Edition — Mega Update)
+          files: dist/Swarm-Android-v0.3.0.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

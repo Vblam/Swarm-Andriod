@@ -6,7 +6,19 @@ import android.util.Base64
 object SwarmHome {
     const val HOME_URL = "swarm://home"
 
-    fun renderHtml(context: Context, adsBlocked: Long): String {
+    private fun escapeHtml(s: String): String =
+        s.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&#39;")
+
+    fun renderHtml(
+        context: Context,
+        adsBlocked: Long,
+        pinned: List<BookmarkEntry> = emptyList(),
+        isPrivate: Boolean = false
+    ): String {
         val logoB64 = try {
             val stream = context.resources.openRawResource(R.drawable.swarm_logo)
             val bytes = stream.readBytes()
@@ -16,8 +28,36 @@ object SwarmHome {
             ""
         }
         val avatarHtml = if (logoB64.isNotEmpty()) {
-            "<img class='avatar' src='data:image/png;base64,$logoB64' alt='xQc' />"
+            "<img class='avatar' src='data:image/png;base64,$logoB64' alt='Swarm' />"
         } else ""
+
+        val pinnedHtml = if (pinned.isNotEmpty() && !isPrivate) {
+            val tiles = pinned.joinToString("\n") { b ->
+                val safeTitle = escapeHtml(b.title.take(22))
+                val safeUrl = escapeHtml(b.url)
+                """<a class="tile pinned" href="$safeUrl"><span class="dot" style="background:#53fc18"></span>$safeTitle</a>"""
+            }
+            """
+            <div class="sec-label">📌 Pinned Speed Dial</div>
+            <div class="grid">$tiles</div>
+            """
+        } else ""
+
+        val privateBanner = if (isPrivate) {
+            """
+            <div class="priv-card">
+              <div class="priv-title">🕶 Private Mode Active</div>
+              <div class="priv-sub">No history saved · Screenshots blocked · Background play disabled · Cache cleared on close</div>
+            </div>
+            """
+        } else ""
+
+        val badgeText = if (isPrivate) "INCOGNITO · NO TRACKS" else "I ENJOYED MY STAY · xqcL"
+        val bgGrad = if (isPrivate) {
+            "radial-gradient(circle at 20% 0%, rgba(168,85,247,0.38), transparent 52%), #080512"
+        } else {
+            "radial-gradient(circle at 20% 0%, rgba(145,70,255,0.32), transparent 48%), radial-gradient(circle at 85% 12%, rgba(83,252,24,0.14), transparent 42%), #07060d"
+        }
 
         return """
 <!DOCTYPE html>
@@ -25,33 +65,37 @@ object SwarmHome {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-<title>Swarm Juicer</title>
+<title>${if (isPrivate) "Swarm Private" else "Swarm Juicer"}</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
     min-height: 100vh;
-    background:
-      radial-gradient(circle at 20% 0%, rgba(145,70,255,0.32), transparent 48%),
-      radial-gradient(circle at 85% 12%, rgba(83,252,24,0.14), transparent 42%),
-      #07060d;
+    background: $bgGrad;
     color: #f5f3ff;
     font-family: system-ui, -apple-system, sans-serif;
-    padding: 28px 18px 40px;
-    display: flex; flex-direction: column; align-items: center; gap: 18px;
+    padding: 26px 18px 40px;
+    display: flex; flex-direction: column; align-items: center; gap: 16px;
   }
-  .head { display: flex; align-items: center; gap: 14px; margin-top: 8px; }
+  .head { display: flex; align-items: center; gap: 14px; margin-top: 6px; }
   .avatar {
-    width: 58px; height: 58px; border-radius: 50%; object-fit: cover;
+    width: 56px; height: 56px; border-radius: 50%; object-fit: cover;
     border: 2px solid #9146ff;
     box-shadow: 0 0 22px rgba(145,70,255,0.55), 0 0 8px rgba(83,252,24,0.35);
   }
-  .clock { font-size: 46px; font-weight: 700; letter-spacing: -1px; line-height: 1; }
+  .clock { font-size: 44px; font-weight: 700; letter-spacing: -1px; line-height: 1; }
   .badge {
     font-size: 11px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase;
     padding: 5px 13px; border-radius: 999px;
-    background: rgba(145,70,255,0.16); border: 1px solid rgba(145,70,255,0.38);
+    background: rgba(145,70,255,0.18); border: 1px solid rgba(145,70,255,0.42);
     color: #d8b4fe;
   }
+  .priv-card {
+    width: 100%; max-width: 480px; padding: 13px 15px; border-radius: 14px;
+    background: rgba(168,85,247,0.14); border: 1px solid rgba(192,132,252,0.45);
+    text-align: center;
+  }
+  .priv-title { font-weight: 800; font-size: 14px; color: #e9d5ff; }
+  .priv-sub { font-size: 12px; color: #c4b5fd; margin-top: 4px; line-height: 1.4; }
   .search-form {
     width: 100%; max-width: 480px; display: flex; gap: 8px;
     background: rgba(255,255,255,0.06); border: 1px solid rgba(145,70,255,0.35);
@@ -71,10 +115,14 @@ object SwarmHome {
   }
   .stat {
     background: rgba(145,70,255,0.09); border: 1px solid rgba(145,70,255,0.24);
-    border-radius: 14px; padding: 12px; text-align: center;
+    border-radius: 14px; padding: 11px; text-align: center;
   }
-  .stat .v { font-size: 20px; font-weight: 800; color: #86efac; }
+  .stat .v { font-size: 19px; font-weight: 800; color: #86efac; }
   .stat .l { font-size: 11px; color: #a8a2c2; margin-top: 2px; text-transform: uppercase; }
+  .sec-label {
+    width: 100%; max-width: 480px; font-size: 11.5px; font-weight: 700;
+    color: #c4b5fd; text-transform: uppercase; letter-spacing: 0.7px; margin-bottom: -8px;
+  }
   .grid {
     display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px;
     width: 100%; max-width: 480px;
@@ -84,6 +132,11 @@ object SwarmHome {
     padding: 13px 14px; border-radius: 14px; text-decoration: none;
     background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1);
     color: #f5f3ff; font-weight: 700; font-size: 13.5px;
+    overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  }
+  .tile.pinned {
+    border-color: rgba(83,252,24,0.32);
+    background: rgba(83,252,24,0.06);
   }
   .dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
 </style>
@@ -93,15 +146,17 @@ object SwarmHome {
     $avatarHtml
     <div class="clock" id="clk">--:--</div>
   </div>
-  <div class="badge" id="quote">I ENJOYED MY STAY · xqcL</div>
+  <div class="badge" id="quote">$badgeText</div>
+  $privateBanner
   <form class="search-form" onsubmit="event.preventDefault(); go();">
-    <input id="q" type="text" placeholder="Search the web, chat..." autocomplete="off">
+    <input id="q" type="text" placeholder="${if (isPrivate) "Search privately..." else "Search the web, chat..."}" autocomplete="off">
     <button type="submit">Go Agane</button>
   </form>
   <div class="stats">
     <div class="stat"><div class="v">$adsBlocked</div><div class="l">Ads Sniped</div></div>
-    <div class="stat"><div class="v" style="color:#c4b5fd">GPU ON</div><div class="l">Swarm Mobile</div></div>
+    <div class="stat"><div class="v" style="color:#c4b5fd">v0.3.0</div><div class="l">${if (isPrivate) "Private Tab" else "Swarm Mobile"}</div></div>
   </div>
+  $pinnedHtml
   <div class="grid">
     <a class="tile" href="https://www.twitch.tv/xqc"><span class="dot" style="background:#9146ff"></span>xQc Twitch</a>
     <a class="tile" href="https://kick.com/xqc"><span class="dot" style="background:#53fc18"></span>xQc Kick</a>
@@ -122,8 +177,10 @@ object SwarmHome {
   const quotes = ['I ENJOYED MY STAY · xqcL','GO AGANE · MOBILE MODE','CHAT IS THIS REAL?','NO ADS, PURE JUICE','DÜD ACTUALLY FAST'];
   let qi = Math.floor(Math.random() * quotes.length);
   const qEl = document.getElementById('quote');
-  qEl.textContent = quotes[qi];
-  qEl.onclick = () => { qi = (qi + 1) % quotes.length; qEl.textContent = quotes[qi]; };
+  if (${if (isPrivate) "false" else "true"}) {
+    qEl.textContent = quotes[qi];
+    qEl.onclick = () => { qi = (qi + 1) % quotes.length; qEl.textContent = quotes[qi]; };
+  }
   function go() {
     const raw = document.getElementById('q').value.trim();
     if (!raw) return;

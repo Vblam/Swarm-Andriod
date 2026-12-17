@@ -11,12 +11,89 @@
         android:layout_height="match_parent"
         android:orientation="vertical">
 
-        <FrameLayout
-            android:id="@+id/webViewHost"
+        <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+            android:id="@+id/swipeRefresh"
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_weight="1"
-            android:background="@color/swarm_bg" />
+            android:layout_weight="1">
+
+            <FrameLayout
+                android:id="@+id/webViewHost"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@color/swarm_bg" />
+        </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+
+        <!-- Inline Find-in-Page Bar -->
+        <LinearLayout
+            android:id="@+id/findBar"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:background="#151029"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="10dp"
+            android:paddingEnd="8dp"
+            android:visibility="gone">
+
+            <EditText
+                android:id="@+id/findInput"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_url_pill"
+                android:hint="Find in page..."
+                android:imeOptions="actionSearch"
+                android:maxLines="1"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:singleLine="true"
+                android:textColor="@color/swarm_text"
+                android:textColorHint="@color/swarm_muted"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/findCount"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="6dp"
+                android:text="0/0"
+                android:textColor="@color/swarm_muted"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/btnFindPrev"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:background="@drawable/bg_btn_pill"
+                android:gravity="center"
+                android:text="▲"
+                android:textColor="@color/swarm_text"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/btnFindNext"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:layout_marginStart="4dp"
+                android:background="@drawable/bg_btn_pill"
+                android:gravity="center"
+                android:text="▼"
+                android:textColor="@color/swarm_text"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/btnFindClose"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:layout_marginStart="4dp"
+                android:background="@drawable/bg_btn_pill"
+                android:gravity="center"
+                android:text="✕"
+                android:textColor="#FCA5A5"
+                android:textSize="13sp" />
+        </LinearLayout>
 
         <ProgressBar
             android:id="@+id/progressBar"
@@ -120,7 +197,7 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Visual Tab Switcher Overlay with live thumbnails + per-tab X buttons -->
+    <!-- Visual Tab Switcher Overlay with live thumbnails + Private tab button + per-tab X buttons -->
     <LinearLayout
         android:id="@+id/tabSwitcherOverlay"
         android:layout_width="match_parent"
@@ -135,8 +212,8 @@
             android:background="@color/swarm_bar"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingStart="14dp"
-            android:paddingEnd="12dp">
+            android:paddingStart="12dp"
+            android:paddingEnd="10dp">
 
             <TextView
                 android:id="@+id/tabSwitcherTitle"
@@ -145,7 +222,21 @@
                 android:layout_weight="1"
                 android:text="Tabs (1)"
                 android:textColor="@color/swarm_text"
-                android:textSize="17sp"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnNewPrivateTabOverlay"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_btn_pill"
+                android:gravity="center"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:text="🕶 Private"
+                android:textColor="#D8B4FE"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -154,18 +245,18 @@
                 android:layout_height="34dp"
                 android:background="@drawable/bg_shield_on"
                 android:gravity="center"
-                android:paddingStart="12dp"
-                android:paddingEnd="12dp"
-                android:text="+ New Tab"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:text="+ Tab"
                 android:textColor="#B7FF9A"
-                android:textSize="12.5sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/btnCloseTabOverlay"
                 android:layout_width="34dp"
                 android:layout_height="34dp"
-                android:layout_marginStart="8dp"
+                android:layout_marginStart="6dp"
                 android:background="@drawable/bg_btn_pill"
                 android:gravity="center"
                 android:text="✕"
@@ -263,6 +354,140 @@
 
             <LinearLayout
                 android:id="@+id/historyListContainer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+        </ScrollView>
+    </LinearLayout>
+
+    <!-- Bookmarks & Speed-Dial Overlay -->
+    <LinearLayout
+        android:id="@+id/bookmarksOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FA07060D"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:background="@color/swarm_bar"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="14dp"
+            android:paddingEnd="12dp">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Bookmarks"
+                android:textColor="@color/swarm_text"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnCloseBookmarks"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:background="@drawable/bg_btn_pill"
+                android:gravity="center"
+                android:text="✕"
+                android:textColor="@color/swarm_text"
+                android:textSize="15sp" />
+        </LinearLayout>
+
+        <EditText
+            android:id="@+id/bookmarksSearch"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:layout_margin="10dp"
+            android:background="@drawable/bg_url_pill"
+            android:hint="Search bookmarks..."
+            android:maxLines="1"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:singleLine="true"
+            android:textColor="@color/swarm_text"
+            android:textColorHint="@color/swarm_muted"
+            android:textSize="13sp" />
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp">
+
+            <LinearLayout
+                android:id="@+id/bookmarksListContainer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+        </ScrollView>
+    </LinearLayout>
+
+    <!-- In-App Downloads Overlay -->
+    <LinearLayout
+        android:id="@+id/downloadsOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FA07060D"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:background="@color/swarm_bar"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="14dp"
+            android:paddingEnd="12dp">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Downloads"
+                android:textColor="@color/swarm_text"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnClearDownloads"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:background="@drawable/bg_shield_off"
+                android:gravity="center"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:text="Clear List"
+                android:textColor="#FECACA"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnCloseDownloads"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_btn_pill"
+                android:gravity="center"
+                android:text="✕"
+                android:textColor="@color/swarm_text"
+                android:textSize="15sp" />
+        </LinearLayout>
+
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:padding="10dp">
+
+            <LinearLayout
+                android:id="@+id/downloadsListContainer"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical" />
