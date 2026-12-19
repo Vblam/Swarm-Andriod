@@ -41,10 +41,14 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
+import android.widget.HorizontalScrollView
 import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
@@ -73,9 +77,12 @@ class MainActivity : AppCompatActivity() {
         var forceDark: Boolean = false,
         var readerMode: Boolean = false,
         var speed: Float = 1.0f,
+        var zoomPct: Int = 100,
         var preview: Bitmap? = null,
         var adScriptHandler: ScriptHandler? = null
     )
+
+    private data class ClosedTab(val url: String, val isPrivate: Boolean, val title: String)
 
     private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var webViewHost: FrameLayout
@@ -121,9 +128,25 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnCloseDownloads: TextView
 
     private val tabs = mutableListOf<BrowserTab>()
+    private val closedTabs = ArrayDeque<ClosedTab>()
     private var activeIndex = 0
     private var nextTabId = 1L
     private var backgroundPlayEnabled = true
+    private var themePreviewRefresh: (() -> Unit)? = null
+    private var undoToastView: View? = null
+
+    private val bgPickerLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            val ok = ThemeStore.saveBgFromUri(this, uri)
+            if (ok) {
+                Toast.makeText(this, "Background GIF/Image saved!", Toast.LENGTH_SHORT).show()
+                applyActiveTheme(reloadHome = true)
+                themePreviewRefresh?.invoke()
+            } else {
+                Toast.makeText(this, "Could not load image (max 12 MB)", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
@@ -236,6 +259,8 @@ class MainActivity : AppCompatActivity() {
         setupControls()
         setupSwipeGestures()
         setupBackGesture()
+        applyActiveTheme(reloadHome = false)
+        applyBarPosition()
 
         val initialUrl = intent?.dataString
         openNewTab(initialUrl ?: SwarmHome.HOME_URL, activate = true, isPrivate = false)
@@ -542,6 +567,13 @@ class MainActivity : AppCompatActivity() {
                 }
                 val scheme = uri.scheme?.lowercase() ?: ""
                 if (scheme == "http" || scheme == "https") {
+                    if (ThemeStore.isStripTrackersEnabled(this@MainActivity)) {
+                        val cleaned = SwarmScripts.stripTrackingParams(uStr)
+                        if (cleaned != uStr) {
+                            view?.loadUrl(cleaned)
+                            return true
+                        }
+                    }
                     return false
                 }
                 return try {
@@ -594,6 +626,21 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (tab.speed != 1.0f && tab.url.startsWith("http")) {
                     applyVideoSpeed(tab, tab.speed)
+                }
+                if (tab.url.startsWith("http")) {
+                    tab.webView.settings.textZoom = tab.zoomPct
+                    if (ThemeStore.isCookieDismisserEnabled(this@MainActivity)) {
+                        view?.evaluateJavascript(SwarmScripts.COOKIE_DISMISSER_JS, null)
+                    }
+                    if (ThemeStore.is7tvEnabled(this@MainActivity) && SwarmScripts.is7tvHost(tab.url)) {
+                        val js7tv = SwarmScripts.get7tvScript(this@MainActivity)
+                        if (js7tv.isNotEmpty()) {
+                            view?.evaluateJavascript(js7tv, null)
+                        }
+                    }
+                    if (ThemeStore.isSponsorBlockEnabled(this@MainActivity) && SwarmScripts.isYouTubeHost(tab.url)) {
+                        view?.evaluateJavascript(SwarmScripts.SPONSOR_BLOCK_JS, null)
+                    }
                 }
                 if (tab.id == currentTab()?.id) {
                     syncBarToActiveTab()
@@ -787,6 +834,10 @@ class MainActivity : AppCompatActivity() {
     private fun closeTab(index: Int) {
         if (index !in tabs.indices) return
         val removed = tabs.removeAt(index)
+        if (!removed.isPrivate && removed.url.isNotBlank()) {
+            closedTabs.addLast(ClosedTab(removed.url, false, removed.title))
+            while (closedTabs.size > 10) closedTabs.removeFirst()
+        }
         removed.webView.stopLoading()
         if (removed.isPrivate) {
             removed.webView.clearCache(true)
@@ -807,6 +858,7 @@ class MainActivity : AppCompatActivity() {
             }
             switchToTab(next)
         }
+        if (!removed.isPrivate) showUndoClosedTabBar(removed.title)
     }
 
     private fun openTabSwitcher() {
@@ -1226,6 +1278,9 @@ class MainActivity : AppCompatActivity() {
         popup.menu.add(0, 1, 0, "↻ Reload")
         popup.menu.add(0, 2, 1, "→ Forward")
         popup.menu.add(0, 11, 2, "🕶 New Private Tab")
+        if (closedTabs.isNotEmpty()) {
+            popup.menu.add(0, 21, 2, "↩ Reopen Closed Tab")
+        }
         popup.menu.add(0, 12, 3, if (isBookmarked) "★ Remove Bookmark" else "☆ Bookmark Page")
         popup.menu.add(0, 13, 4, "📌 Pin to Home")
         popup.menu.add(0, 14, 5, "⭐ Bookmarks")
@@ -1239,8 +1294,15 @@ class MainActivity : AppCompatActivity() {
         popup.menu.add(0, 3, 13, if (tab.desktopMode) "✓ Desktop Site" else "Desktop Site")
         popup.menu.add(0, 4, 14, if (tab.forceDark) "✓ Force Dark Mode" else "🌙 Force Dark Mode")
         popup.menu.add(0, 5, 15, "⚡ Video Speed (${tab.speed}x)")
-        popup.menu.add(0, 8, 16, "🧹 Clear Cache")
-        popup.menu.add(0, 10, 17, "🔄 Check for Updates (v${BuildConfig.VERSION_NAME})")
+        popup.menu.add(0, 22, 16, "🔎 Zoom (${tab.zoomPct}%)")
+        popup.menu.add(0, 23, 17, "🎨 Theme Studio")
+        popup.menu.add(0, 24, 18, if (ThemeStore.isBarAtBottom(this)) "↕ Move Bar to Top" else "↕ Move Bar to Bottom")
+        popup.menu.add(0, 25, 19, if (ThemeStore.is7tvEnabled(this)) "✓ 🐸 7TV Emotes" else "🐸 7TV Emotes")
+        popup.menu.add(0, 26, 20, if (ThemeStore.isSponsorBlockEnabled(this)) "✓ ⏭ SponsorBlock" else "⏭ SponsorBlock")
+        popup.menu.add(0, 27, 21, if (ThemeStore.isCookieDismisserEnabled(this)) "✓ 🍪 Cookie Dismisser" else "🍪 Cookie Dismisser")
+        popup.menu.add(0, 28, 22, if (ThemeStore.isStripTrackersEnabled(this)) "✓ 🧹 Clean URL Copy" else "🧹 Clean URL Copy")
+        popup.menu.add(0, 8, 23, "🧹 Clear Cache")
+        popup.menu.add(0, 10, 24, "🔄 Check for Updates (v${BuildConfig.VERSION_NAME})")
 
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
@@ -1285,10 +1347,11 @@ class MainActivity : AppCompatActivity() {
                 16 -> openFindBar()
                 17 -> {
                     if (isHttp) {
+                        val shareUrl = if (ThemeStore.isStripTrackersEnabled(this)) SwarmScripts.stripTrackingParams(tab.url) else tab.url
                         val share = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
                             putExtra(Intent.EXTRA_SUBJECT, tab.title)
-                            putExtra(Intent.EXTRA_TEXT, tab.url)
+                            putExtra(Intent.EXTRA_TEXT, shareUrl)
                         }
                         startActivity(Intent.createChooser(share, "Share URL"))
                     }
@@ -1296,8 +1359,9 @@ class MainActivity : AppCompatActivity() {
                 18 -> {
                     if (isHttp) {
                         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("URL", tab.url))
-                        Toast.makeText(this, "URL copied!", Toast.LENGTH_SHORT).show()
+                        val copyUrl = if (ThemeStore.isStripTrackersEnabled(this)) SwarmScripts.stripTrackingParams(tab.url) else tab.url
+                        cm.setPrimaryClip(ClipData.newPlainText("URL", copyUrl))
+                        Toast.makeText(this, if (copyUrl != tab.url) "Clean URL copied!" else "URL copied!", Toast.LENGTH_SHORT).show()
                     }
                 }
                 19 -> {
@@ -1319,6 +1383,34 @@ class MainActivity : AppCompatActivity() {
                         if (backgroundPlayEnabled) "Background Play ON (disabled in Private tabs)" else "Background Play OFF",
                         Toast.LENGTH_SHORT
                     ).show()
+                }
+                21 -> reopenLastClosedTab()
+                22 -> showZoomPicker(tab)
+                23 -> showThemeStudioDialog()
+                24 -> {
+                    val next = !ThemeStore.isBarAtBottom(this)
+                    ThemeStore.setBarAtBottom(this, next)
+                    applyBarPosition()
+                }
+                25 -> {
+                    val next = !ThemeStore.is7tvEnabled(this)
+                    ThemeStore.set7tvEnabled(this, next)
+                    Toast.makeText(this, if (next) "7TV Emotes ON" else "7TV Emotes OFF", Toast.LENGTH_SHORT).show()
+                }
+                26 -> {
+                    val next = !ThemeStore.isSponsorBlockEnabled(this)
+                    ThemeStore.setSponsorBlockEnabled(this, next)
+                    Toast.makeText(this, if (next) "SponsorBlock ON" else "SponsorBlock OFF", Toast.LENGTH_SHORT).show()
+                }
+                27 -> {
+                    val next = !ThemeStore.isCookieDismisserEnabled(this)
+                    ThemeStore.setCookieDismisserEnabled(this, next)
+                    Toast.makeText(this, if (next) "Cookie Dismisser ON" else "Cookie Dismisser OFF", Toast.LENGTH_SHORT).show()
+                }
+                28 -> {
+                    val next = !ThemeStore.isStripTrackersEnabled(this)
+                    ThemeStore.setStripTrackersEnabled(this, next)
+                    Toast.makeText(this, if (next) "Clean URL stripping ON" else "Clean URL stripping OFF", Toast.LENGTH_SHORT).show()
                 }
             }
             true
@@ -1397,4 +1489,389 @@ class MainActivity : AppCompatActivity() {
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         imm.hideSoftInputFromWindow(urlInput.windowToken, 0)
     }
+
+    private fun reopenLastClosedTab() {
+        val last = if (closedTabs.isNotEmpty()) closedTabs.removeLast() else return
+        openNewTab(last.url, activate = true, isPrivate = last.isPrivate)
+    }
+
+    private fun showUndoClosedTabBar(title: String) {
+        undoToastView?.let { webViewHost.removeView(it) }
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(9), dp(10), dp(9))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#E6161126"))
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), ThemeStore.parseColor(ThemeStore.load(this@MainActivity).accent, "#9146ff"))
+            }
+        }
+        val label = TextView(this).apply {
+            text = "Closed: ${title.take(20)}"
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val undoBtn = TextView(this).apply {
+            text = "UNDO"
+            setTextColor(ThemeStore.parseColor(ThemeStore.load(this@MainActivity).accent2, "#53fc18"))
+            textSize = 13f
+            setPadding(dp(12), dp(4), dp(6), dp(4))
+            setOnClickListener {
+                webViewHost.removeView(bar)
+                undoToastView = null
+                reopenLastClosedTab()
+            }
+        }
+        bar.addView(label)
+        bar.addView(undoBtn)
+        val lp = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM
+        ).apply {
+            setMargins(dp(14), 0, dp(14), dp(14))
+        }
+        undoToastView = bar
+        webViewHost.addView(bar, lp)
+        bar.postDelayed({
+            if (undoToastView === bar) {
+                webViewHost.removeView(bar)
+                undoToastView = null
+            }
+        }, 4200L)
+    }
+
+    private fun applyBarPosition() {
+        val atBottom = ThemeStore.isBarAtBottom(this)
+        browserShell.removeView(bottomBar)
+        browserShell.removeView(progressBar)
+        if (atBottom) {
+            browserShell.addView(progressBar, browserShell.childCount)
+            browserShell.addView(bottomBar, browserShell.childCount)
+        } else {
+            browserShell.addView(bottomBar, 0)
+            browserShell.addView(progressBar, 1)
+        }
+    }
+
+    private fun applyActiveTheme(reloadHome: Boolean) {
+        val theme = ThemeStore.load(this)
+        val barColor = ThemeStore.parseColor(theme.bar, "#100d1d")
+        val bgColor = ThemeStore.parseColor(theme.bg, "#07060d")
+        val textColor = ThemeStore.parseColor(theme.text, "#f3f4f6")
+        val accentColor = ThemeStore.parseColor(theme.accent, "#9146ff")
+        val accent2Color = ThemeStore.parseColor(theme.accent2, "#53fc18")
+
+        bottomBar.setBackgroundColor(barColor)
+        webViewHost.setBackgroundColor(bgColor)
+        findViewById<View>(R.id.rootContainer)?.setBackgroundColor(bgColor)
+        urlInput.setTextColor(textColor)
+        btnBack.setTextColor(textColor)
+        btnMenu.setTextColor(textColor)
+        btnTabs.setTextColor(textColor)
+        progressBar.progressTintList = android.content.res.ColorStateList.valueOf(accent2Color)
+        window.statusBarColor = barColor
+        window.navigationBarColor = barColor
+        findBar.setBackgroundColor(barColor)
+
+        val pill = GradientDrawable().apply {
+            setColor(Color.argb(38, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)))
+            cornerRadius = dp(18).toFloat()
+            setStroke(dp(1), Color.argb(120, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)))
+        }
+        urlInput.background = pill
+
+        if (reloadHome) {
+            tabs.filter { it.url == SwarmHome.HOME_URL && !it.isPrivate }.forEach { loadHome(it) }
+        }
+    }
+
+    private fun showZoomPicker(tab: BrowserTab) {
+        val levels = arrayOf("75%", "90%", "100% (Reset)", "115%", "125%", "150%", "175%")
+        val vals = intArrayOf(75, 90, 100, 115, 125, 150, 175)
+        AlertDialog.Builder(this)
+            .setTitle("Page Zoom (${tab.zoomPct}%)")
+            .setItems(levels) { _, which ->
+                tab.zoomPct = vals[which]
+                tab.webView.settings.textZoom = tab.zoomPct
+                Toast.makeText(this, "Zoom set to ${tab.zoomPct}%", Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
+    private fun showThemeStudioDialog() {
+        var draft = ThemeStore.load(this)
+        val palette = listOf("#9146ff", "#53fc18", "#ff5a1f", "#38bdf8", "#ef4444", "#f59e0b", "#10b981", "#ec4899", "#100d1d", "#07060d", "#000000", "#f3f4f6")
+
+        val scroll = ScrollView(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        scroll.addView(root)
+
+        // CS2-style live preview card
+        val previewBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(12))
+        }
+        val prevTopBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        val prevDot = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(8) }
+        }
+        val prevAddr = TextView(this).apply {
+            text = "swarm://home"
+            textSize = 11f
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val prevShield = TextView(this).apply {
+            text = "🛡 ON"
+            textSize = 10f
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) }
+        }
+        prevTopBar.addView(prevDot)
+        prevTopBar.addView(prevAddr)
+        prevTopBar.addView(prevShield)
+        val prevBody = TextView(this).apply {
+            text = "LIVE PREVIEW · Go Agane"
+            gravity = Gravity.CENTER
+            textSize = 13f
+            setPadding(dp(8), dp(18), dp(8), dp(18))
+        }
+        previewBox.addView(prevTopBar)
+        previewBox.addView(prevBody)
+        root.addView(previewBox, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) })
+
+        val urlField = EditText(this).apply {
+            hint = "Image / GIF URL (optional)"
+            setText(draft.bgUrl)
+            textSize = 13f
+            singleLine = true
+        }
+
+        val dimLabel = TextView(this).apply { textSize = 12f }
+        val blurLabel = TextView(this).apply { textSize = 12f }
+        val swatches = mutableMapOf<String, View>()
+
+        fun updatePreview() {
+            val accent = ThemeStore.parseColor(draft.accent, "#9146ff")
+            val accent2 = ThemeStore.parseColor(draft.accent2, "#53fc18")
+            val bar = ThemeStore.parseColor(draft.bar, "#100d1d")
+            val bg = ThemeStore.parseColor(draft.bg, "#07060d")
+            val txt = ThemeStore.parseColor(draft.text, "#f3f4f6")
+            previewBox.background = GradientDrawable().apply {
+                setColor(bg)
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), accent)
+            }
+            prevTopBar.background = GradientDrawable().apply {
+                setColor(bar)
+                cornerRadius = dp(8).toFloat()
+            }
+            prevDot.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(accent2) }
+            prevAddr.setTextColor(txt)
+            prevAddr.background = GradientDrawable().apply {
+                setColor(Color.argb(45, Color.red(accent), Color.green(accent), Color.blue(accent)))
+                cornerRadius = dp(6).toFloat()
+            }
+            prevShield.setTextColor(accent2)
+            prevShield.background = GradientDrawable().apply {
+                setColor(Color.argb(38, Color.red(accent2), Color.green(accent2), Color.blue(accent2)))
+                cornerRadius = dp(6).toFloat()
+            }
+            prevBody.setTextColor(txt)
+            val bgStatus = when {
+                draft.bgUrl.isNotBlank() -> " · URL BG"
+                ThemeStore.hasCustomBg(this@MainActivity) -> " · GIF/IMG BG"
+                else -> ""
+            }
+            prevBody.text = "LIVE PREVIEW · ${draft.preset.uppercase()}$bgStatus"
+            dimLabel.text = "Dim overlay: ${draft.bgOpacity}%"
+            blurLabel.text = "Background blur: ${draft.bgBlur}px"
+            swatches["accent"]?.setBackgroundColor(accent)
+            swatches["accent2"]?.setBackgroundColor(accent2)
+            swatches["bar"]?.setBackgroundColor(bar)
+            swatches["bg"]?.setBackgroundColor(bg)
+            swatches["text"]?.setBackgroundColor(txt)
+        }
+        themePreviewRefresh = { updatePreview() }
+
+        // Preset row
+        val presetScroll = HorizontalScrollView(this)
+        val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        presetScroll.addView(presetRow)
+        for ((name, pTheme) in ThemeStore.PRESETS) {
+            val btn = TextView(this).apply {
+                text = name
+                textSize = 12f
+                setTextColor(Color.WHITE)
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                background = GradientDrawable().apply {
+                    setColor(ThemeStore.parseColor(pTheme.accent, "#9146ff"))
+                    cornerRadius = dp(12).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) }
+                setOnClickListener {
+                    draft = draft.copy(
+                        preset = pTheme.preset,
+                        accent = pTheme.accent,
+                        accent2 = pTheme.accent2,
+                        bar = pTheme.bar,
+                        bg = pTheme.bg,
+                        text = pTheme.text
+                    )
+                    updatePreview()
+                }
+            }
+            presetRow.addView(btn)
+        }
+        root.addView(presetScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
+
+        // Color picker rows
+        fun addColorRow(key: String, labelText: String, getVal: () -> String, setVal: (String) -> Unit) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(4), 0, dp(4))
+            }
+            val swatch = View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(10) }
+                setBackgroundColor(ThemeStore.parseColor(getVal(), "#9146ff"))
+            }
+            swatches[key] = swatch
+            val lbl = TextView(this).apply {
+                text = labelText
+                textSize = 13f
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val pickBtn = TextView(this).apply {
+                text = "Pick"
+                textSize = 12f
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                setTextColor(Color.WHITE)
+                background = GradientDrawable().apply { setColor(Color.parseColor("#2A2242")); cornerRadius = dp(8).toFloat() }
+                setOnClickListener {
+                    val items = palette.toTypedArray()
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Pick $labelText Color")
+                        .setItems(items) { _, idx ->
+                            setVal(items[idx])
+                            draft = draft.copy(preset = "custom")
+                            updatePreview()
+                        }
+                        .setNeutralButton("Custom Hex") { _, _ ->
+                            val input = EditText(this@MainActivity).apply { setText(getVal()); singleLine = true }
+                            AlertDialog.Builder(this@MainActivity)
+                                .setTitle("Hex (#RRGGBB)")
+                                .setView(input)
+                                .setPositiveButton("Set") { _, _ ->
+                                    setVal(ThemeStore.safeHex(input.text.toString(), getVal()))
+                                    draft = draft.copy(preset = "custom")
+                                    updatePreview()
+                                }
+                                .setNegativeButton("Cancel", null)
+                                .show()
+                        }
+                        .show()
+                }
+            }
+            row.addView(swatch)
+            row.addView(lbl)
+            row.addView(pickBtn)
+            root.addView(row)
+        }
+        addColorRow("accent", "Accent", { draft.accent }, { draft = draft.copy(accent = it) })
+        addColorRow("accent2", "Secondary Accent", { draft.accent2 }, { draft = draft.copy(accent2 = it) })
+        addColorRow("bar", "Toolbar", { draft.bar }, { draft = draft.copy(bar = it) })
+        addColorRow("bg", "Background", { draft.bg }, { draft = draft.copy(bg = it) })
+        addColorRow("text", "Text", { draft.text }, { draft = draft.copy(text = it) })
+
+        // Gallery GIF/Image buttons
+        val bgBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, dp(6))
+        }
+        val pickGifBtn = TextView(this).apply {
+            text = "🖼 Pick GIF / Image"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply { setColor(Color.parseColor("#9146ff")); cornerRadius = dp(10).toFloat() }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+            setOnClickListener { bgPickerLauncher.launch("image/*") }
+        }
+        val clearBgBtn = TextView(this).apply {
+            text = "Clear BG"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#FCA5A5"))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply { setColor(Color.parseColor("#2A1B24")); cornerRadius = dp(10).toFloat() }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            setOnClickListener {
+                ThemeStore.clearBg(this@MainActivity)
+                draft = draft.copy(bgUrl = "")
+                urlField.setText("")
+                applyActiveTheme(reloadHome = true)
+                updatePreview()
+            }
+        }
+        bgBtnRow.addView(pickGifBtn)
+        bgBtnRow.addView(clearBgBtn)
+        root.addView(bgBtnRow)
+        root.addView(urlField)
+
+        // Dim & Blur sliders
+        root.addView(dimLabel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        val dimSeek = SeekBar(this).apply {
+            max = 90
+            progress = draft.bgOpacity.coerceIn(0, 90)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, f: Boolean) { draft = draft.copy(bgOpacity = p); updatePreview() }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        }
+        root.addView(dimSeek)
+
+        root.addView(blurLabel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+        val blurSeek = SeekBar(this).apply {
+            max = 20
+            progress = draft.bgBlur.coerceIn(0, 20)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, f: Boolean) { draft = draft.copy(bgBlur = p); updatePreview() }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        }
+        root.addView(blurSeek)
+
+        updatePreview()
+
+        AlertDialog.Builder(this)
+            .setTitle("🎨 Custom Theme Studio")
+            .setView(scroll)
+            .setPositiveButton("Apply") { _, _ ->
+                draft = draft.copy(bgUrl = urlField.text.toString().trim())
+                ThemeStore.save(this, draft)
+                applyActiveTheme(reloadHome = true)
+                themePreviewRefresh = null
+                Toast.makeText(this, "Theme applied!", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel") { _, _ -> themePreviewRefresh = null }
+            .setOnDismissListener { themePreviewRefresh = null }
+            .show()
+    }
+
 }
